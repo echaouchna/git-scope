@@ -11,7 +11,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/echaouchna/git-scope/internal/model"
 	"github.com/echaouchna/git-scope/internal/vcs"
-	"mvdan.cc/sh/v3/shell"
 )
 
 const openRepoCmdPrefix = ":"
@@ -59,7 +58,7 @@ func openRepoAliases(kind model.VCS) []openRepoOption {
 		aliases = []openRepoOption{
 			{label: ":st", helper: "status", command: "jj status"},
 			{label: ":fetch", helper: "fetch all remotes", command: "jj git fetch --all-remotes"},
-			{label: ":pull", helper: "fetch and rebase on trunk", command: "jj git fetch --all-remotes && jj rebase --branch @ --onto 'trunk()'"},
+			{label: ":pull", helper: "fetch and rebase on trunk", command: "jj git fetch --all-remotes && jj rebase --branch @ --onto \"trunk()\""},
 			{label: ":lg", helper: "recent commits", command: "jj log --limit 20"},
 			{label: ":undo", helper: "undo the last jj operation", command: "jj undo"},
 		}
@@ -70,7 +69,7 @@ func openRepoAliases(kind model.VCS) []openRepoOption {
 // openRepoOptions lists the tools that are installed and suit the repository.
 func (m Model) openRepoOptions() []openRepoOption {
 	var opts []openRepoOption
-	editor, err := shell.Fields(m.cfg.Editor, nil)
+	editor, err := editorFields(m.cfg.Editor)
 	if err == nil && len(editor) > 0 {
 		opts = append(opts, openRepoOption{
 			label:  "Editor",
@@ -180,27 +179,20 @@ func (m Model) runOpenRepoOption(opt openRepoOption) (tea.Model, tea.Cmd) {
 	if opt.dismiss {
 		return m, nil
 	}
-	argv := opt.argv
+	var cmd *exec.Cmd
 	if opt.command != "" {
-		// Wait for a key, or the output would vanish as soon as it is printed.
-		argv = []string{"sh", "-c", opt.command + `; status=$?; printf '\n[exit %s] press enter to return ' "$status"; read -r _`}
+		// It waits for a key, or the output would vanish as soon as it is printed.
+		cmd = shellCommand(opt.command)
+	} else {
+		cmd = exec.Command(opt.argv[0], opt.argv[1:]...)
 	}
-	bin, err := exec.LookPath(argv[0])
-	if err != nil {
-		m.statusMsg = fmt.Sprintf("❌ %s not found in PATH", argv[0])
+	if cmd.Err != nil {
+		m.statusMsg = fmt.Sprintf("❌ %s not found in PATH", cmd.Args[0])
 		return m, nil
 	}
 	m.statusMsg = fmt.Sprintf("Opening %s with %s...", m.openRepo.Name, opt.label)
-	cmd := exec.Command(bin, argv[1:]...)
 	cmd.Dir = m.openRepo.Path
 	return m, tea.ExecProcess(cmd, func(err error) tea.Msg { return editorClosedMsg{err: err} })
-}
-
-func userShellBinary() string {
-	if sh := strings.TrimSpace(os.Getenv("SHELL")); sh != "" {
-		return sh
-	}
-	return "sh"
 }
 
 func listAvailableBinaries() []string {
@@ -214,7 +206,7 @@ func listAvailableBinaries() []string {
 		for _, entry := range entries {
 			// Stat follows symlinks, which is how Homebrew installs programs.
 			info, err := os.Stat(filepath.Join(dir, entry.Name()))
-			if err != nil || info.IsDir() || info.Mode()&0o111 == 0 || seen[entry.Name()] {
+			if err != nil || info.IsDir() || !isExecutable(info) || seen[entry.Name()] {
 				continue
 			}
 			seen[entry.Name()] = true

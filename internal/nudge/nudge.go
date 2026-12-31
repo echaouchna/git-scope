@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/echaouchna/git-scope/internal/app"
+	"github.com/echaouchna/git-scope/internal/paths"
 )
 
 // GitHubRepoURL is the URL to open when user presses S
@@ -20,11 +21,11 @@ type NudgeState struct {
 
 // getNudgePath returns the path to the nudge state file
 func getNudgePath() string {
-	home, err := os.UserHomeDir()
+	dir, err := paths.CacheDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".cache", "git-scope", "nudge.json")
+	return filepath.Join(dir, "nudge.json")
 }
 
 // loadState loads the nudge state from disk
@@ -54,18 +55,12 @@ func saveState(state *NudgeState) error {
 		return nil
 	}
 
-	// Ensure directory exists
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return err
-	}
-
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err
 	}
 
-	return os.WriteFile(path, data, 0644)
+	return paths.WriteFile(path, data)
 }
 
 // ShouldShowNudge checks if the star nudge should be shown

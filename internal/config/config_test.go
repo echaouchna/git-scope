@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/echaouchna/git-scope/internal/scan"
+	"github.com/echaouchna/git-scope/internal/testrepo"
 )
 
 func TestLoadMissingFileUsesDefaultsWithoutCreatingIt(t *testing.T) {
@@ -78,5 +81,30 @@ func TestSaveBookmarksKeepsTheRestOfTheFile(t *testing.T) {
 	}
 	if data, _ = os.ReadFile(cfgPath); string(data) != original {
 		t.Fatalf("removing all bookmarks should restore the file, got:\n%s", data)
+	}
+}
+
+// A bookmark must match its repository however either path was written.
+func TestBookmarksMatchReposThroughSymlinks(t *testing.T) {
+	testrepo.Setup(t)
+	dir := testrepo.Dir(t)
+	repo := filepath.Join(dir, "real", "code", "repo")
+	testrepo.Git(t, repo)
+	if err := os.Symlink(filepath.Join(dir, "real"), filepath.Join(dir, "link")); err != nil {
+		t.Skip("cannot create symlinks:", err)
+	}
+	path := filepath.Join(dir, "config.yml")
+	for _, names := range [][2]string{{"link", "real"}, {"real", "link"}, {"link", "link"}} {
+		root := filepath.ToSlash(filepath.Join(dir, names[0], "code"))
+		bookmark := filepath.ToSlash(filepath.Join(dir, names[1], "code", "repo"))
+		testrepo.Write(t, path, "roots: ['"+root+"']\nbookmarks: ['"+bookmark+"']\n")
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repos := scan.Repos(cfg.ScanOptions())
+		if len(repos) != 1 || cfg.Bookmarks[0] != repos[0].Path || repos[0].Path != repo {
+			t.Errorf("root via %s, bookmark via %s: %v does not match %+v", names[0], names[1], cfg.Bookmarks, repos)
+		}
 	}
 }

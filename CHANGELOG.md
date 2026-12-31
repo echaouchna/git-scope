@@ -9,6 +9,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 - In terminals 30 rows high, the last 4 repositories of each page were not shown.
+- `git-scope -config <path> init` wrote to the default path instead.
+- Bookmarks did not match their repository if one of the two paths went through a symlink.
+- On Windows, commands in the open menu needed `sh`, and programs from `PATH` were not listed.
+- Directories that could not be watched still counted towards the file limit of the watcher.
+
+### Changed
+- `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` are honored. An existing `~/.config/git-scope/config.yml` is still used if the XDG location has none.
+- The config file is replaced in one step, so a crash cannot leave half of it. Symlinked config files stay symlinks.
 
 ## [1.4.0] - 2026-12-31
 

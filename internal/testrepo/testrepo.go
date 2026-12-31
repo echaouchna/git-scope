@@ -49,7 +49,15 @@ func isolatedEnv(dir string) (map[string]string, error) {
 		os.WriteFile(gitConfig, []byte("[user]\nname = Test User\nemail = test@example.com\n[init]\ndefaultBranch = main\n[protocol \"file\"]\nallow = always\n"), 0o644),
 	)
 	return map[string]string{
-		"HOME":                dir, // git-scope's own cache and log files
+		// git-scope's own files, and what git and jj keep per user.
+		"HOME":                dir,
+		"USERPROFILE":         dir,
+		"XDG_CONFIG_HOME":     filepath.Join(dir, "config"),
+		"XDG_CACHE_HOME":      filepath.Join(dir, "cache"),
+		"XDG_STATE_HOME":      filepath.Join(dir, "state"),
+		"XDG_DATA_HOME":       filepath.Join(dir, "data"),
+		"APPDATA":             filepath.Join(dir, "config"),
+		"LOCALAPPDATA":        filepath.Join(dir, "cache"),
 		"JJ_CONFIG":           jjConfig,
 		"GIT_CONFIG_GLOBAL":   gitConfig,
 		"GIT_CONFIG_NOSYSTEM": "1",

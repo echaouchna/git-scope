@@ -208,11 +208,15 @@ func (rw *RepoWatcher) forgetLocked(dir string) {
 	}
 	for path := range rw.owners {
 		if path == dir || strings.HasPrefix(path, dir+string(filepath.Separator)) {
-			rw.used -= rw.cost[path]
-			delete(rw.cost, path)
-			delete(rw.owners, path)
+			rw.dropLocked(path)
 		}
 	}
+}
+
+func (rw *RepoWatcher) dropLocked(path string) {
+	rw.used -= rw.cost[path]
+	delete(rw.cost, path)
+	delete(rw.owners, path)
 }
 
 func (rw *RepoWatcher) addRepo(repo model.Repo) error {
@@ -314,7 +318,7 @@ func (rw *RepoWatcher) addDir(path, repo string) error {
 	}
 	if err := rw.watcher.Add(path); err != nil {
 		rw.mu.Lock()
-		delete(rw.owners, path)
+		rw.dropLocked(path)
 		rw.mu.Unlock()
 		// Directories can vanish or be unreadable; that must not stop the rest.
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {

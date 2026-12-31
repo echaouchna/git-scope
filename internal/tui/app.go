@@ -10,6 +10,7 @@ import (
 	"github.com/echaouchna/git-scope/internal/cache"
 	"github.com/echaouchna/git-scope/internal/config"
 	"github.com/echaouchna/git-scope/internal/model"
+	"github.com/echaouchna/git-scope/internal/paths"
 	"github.com/echaouchna/git-scope/internal/scan"
 	"github.com/echaouchna/git-scope/internal/standup"
 )
@@ -44,7 +45,7 @@ func (m *Model) startScan(useCache bool) tea.Cmd {
 	seq, opts := m.scanSeq, m.scanOptions()
 	// A workspace opened with "w" is temporary, so it doesn't replace the cache.
 	var store *cache.Store
-	if dir, err := cache.Dir(); err == nil && m.activeWorkspace == "" {
+	if dir, err := paths.CacheDir(); err == nil && m.activeWorkspace == "" {
 		store = cache.NewStore(filepath.Join(dir, "repos.json"))
 	}
 	return func() tea.Msg {
@@ -122,7 +123,7 @@ func loadStandupAuthorsCmd(repos []model.Repo) tea.Cmd {
 // logNonFatal appends to the log file. Writing to stderr would garble the
 // screen while the dashboard is open.
 func logNonFatal(component, detail string) {
-	dir, err := cache.Dir()
+	dir, err := paths.CacheDir()
 	if err != nil || os.MkdirAll(dir, 0o755) != nil {
 		return
 	}

@@ -186,7 +186,7 @@ Typical git workflows involve "tunnel vision"—working deep inside one reposito
 
 ## ⚙️ Configuration
 
-Edit workspace location and code editor of your choice in `~/.config/git-scope/config.yml`:
+Edit workspace location and code editor of your choice in `~/.config/git-scope/config.yml` (or under `$XDG_CONFIG_HOME`, or wherever `-config` points):
 
 
 ```yaml

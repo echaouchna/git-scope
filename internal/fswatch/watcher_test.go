@@ -156,3 +156,26 @@ func TestBudgetAndClose(t *testing.T) {
 		t.Fatalf("Wait after Close = %+v, %v", r, ok)
 	}
 }
+
+func TestFailedWatchesDoNotUseTheBudget(t *testing.T) {
+	t.Parallel()
+	rw, err := newRepoWatcher(nil, Options{}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rw.Close() })
+	if err := rw.addDir(filepath.Join(testrepo.Dir(t), "missing"), "repo"); err != nil {
+		t.Fatal(err)
+	}
+	// Listable but gone by the time it is watched: stand in for the race.
+	dir := testrepo.Dir(t)
+	if err := rw.watcher.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rw.addDir(dir, "repo"); err == nil {
+		t.Fatal("watching with a closed watcher should fail")
+	}
+	if rw.used != 0 || len(rw.cost) != 0 || len(rw.owners) != 0 {
+		t.Fatalf("used %d, cost %v, owners %v", rw.used, rw.cost, rw.owners)
+	}
+}

@@ -6,15 +6,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strings"
 	"sync"
 
 	"github.com/echaouchna/git-scope/internal/ignore"
 	"github.com/echaouchna/git-scope/internal/model"
+	"github.com/echaouchna/git-scope/internal/paths"
 	"github.com/echaouchna/git-scope/internal/vcs"
 )
 
@@ -54,7 +53,7 @@ func Repos(opts Options) []model.Repo {
 	var wg sync.WaitGroup
 	for _, root := range opts.Roots {
 		wg.Go(func() {
-			walk(resolveRoot(root), matcher, func(dir string) {
+			walk(paths.Resolve(root), matcher, func(dir string) {
 				info, ok := vcs.Detect(dir)
 				if !ok || (info.Submodule && !opts.IncludeSubmodules) {
 					return
@@ -104,26 +103,6 @@ func walk(root string, matcher *ignore.Matcher, onRepo func(dir string)) {
 		}
 		return nil
 	})
-}
-
-// resolveRoot expands a root to an absolute path. WalkDir does not follow a
-// root that is itself a symlink, so that case is resolved here.
-func resolveRoot(root string) string {
-	if root == "~" || strings.HasPrefix(root, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			root = filepath.Join(home, strings.TrimPrefix(root, "~"))
-		}
-	}
-	root = os.ExpandEnv(root)
-	if abs, err := filepath.Abs(root); err == nil {
-		root = abs
-	}
-	if info, err := os.Lstat(root); err == nil && info.Mode()&fs.ModeSymlink != 0 {
-		if resolved, err := filepath.EvalSymlinks(root); err == nil {
-			root = resolved
-		}
-	}
-	return root
 }
 
 // PrintJSON outputs the repos as formatted JSON.
