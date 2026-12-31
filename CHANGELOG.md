@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] - Unreleased
+
+### Fixed
+- Scans skip system and tool directories such as `~/Library`, `.cache`, `.cargo` and cloud-sync folders again, unless one is a root. Version 1.5.0 went through them, which made `scan-all` slow, listed third-party repositories and could trigger macOS permission prompts.
+- On Windows, an `editor` path in single quotes did not work.
+- The first config file is written in one step, so two instances started together cannot leave a broken one.
+
 ## [1.5.0] - 2026-12-31
 
 ### Changed

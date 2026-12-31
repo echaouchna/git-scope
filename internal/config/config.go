@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/echaouchna/git-scope/internal/paths"
 	"github.com/echaouchna/git-scope/internal/scan"
@@ -123,12 +122,7 @@ func EnsureConfigFile(path string) (created bool, err error) {
 		return false, nil
 	}
 
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return false, fmt.Errorf("create config dir: %w", err)
-	}
-
-	if err := os.WriteFile(path, []byte(sampleConfigTemplate), 0644); err != nil {
+	if err := paths.WriteFile(path, []byte(sampleConfigTemplate)); err != nil {
 		return false, fmt.Errorf("write initial config: %w", err)
 	}
 

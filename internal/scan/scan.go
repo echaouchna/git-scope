@@ -17,6 +17,25 @@ import (
 	"github.com/echaouchna/git-scope/internal/vcs"
 )
 
+// systemDirs hold caches, settings, installed tools and synced copies, but not
+// the user's own repositories. Scans never enter them, but a root may be one of
+// them or lie inside one.
+var systemDirs = ignore.New(
+	// macOS/Linux system directories
+	"Library", ".Trash", ".cache", ".local",
+	// Package managers and runtimes
+	".npm", ".yarn", ".pnpm", ".bun", ".cargo", ".rustup", ".go",
+	".venv", ".pyenv", ".rbenv", ".nvm", ".sdkman",
+	// Editors, whose extensions are often repositories
+	".vscode", ".vscode-server", ".cursor", ".zed", ".idea", ".atom",
+	// Shell and tool settings
+	".oh-my-zsh", ".tmux", ".vim", ".emacs.d", ".gemini",
+	// Containers and credentials
+	".docker", ".kube", ".ssh", ".gnupg",
+	// Cloud sync, which is slow and likely has duplicates
+	"Google Drive", "OneDrive", "Dropbox", "iCloud",
+)
+
 // Options configures a scan.
 type Options struct {
 	Roots  []string
@@ -87,7 +106,7 @@ func withStatus(repo model.Repo) model.Repo {
 func walk(root string, matcher *ignore.Matcher, onRepo func(dir string)) {
 	skip := func(path string) bool {
 		rel, err := filepath.Rel(root, path)
-		return err == nil && matcher.Match(rel)
+		return err == nil && (systemDirs.Match(rel) || matcher.Match(rel))
 	}
 	dirwalk.Walk(root, skip, func(dir dirwalk.Dir) {
 		if dir.HasRepo {

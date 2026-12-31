@@ -60,6 +60,7 @@ func looseCommitTime(dir, id string) (time.Time, bool) {
 	if err != nil {
 		return time.Time{}, false
 	}
+	defer func() { _ = z.Close() }()
 	return parseCommitTime(z)
 }
 

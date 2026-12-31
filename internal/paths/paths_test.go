@@ -97,3 +97,20 @@ func TestWriteFileKeepsSymlinkAndMode(t *testing.T) {
 		t.Errorf("temporary files left: %v", entries)
 	}
 }
+
+func TestWriteFileCreatesTheTargetOfASymlink(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "config.yml")
+	if err := os.Symlink(filepath.Join("dotfiles", "config.yml"), link); err != nil {
+		t.Skip("symlinks are not available")
+	}
+	if err := WriteFile(link, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "dotfiles", "config.yml")); err != nil || string(data) != "new" {
+		t.Errorf("target = %q, %v", data, err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Error("the symlink was replaced")
+	}
+}
