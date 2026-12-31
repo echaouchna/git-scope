@@ -2,5 +2,6 @@
 gh = "latest"
 go = "1"
 golangci-lint = "latest"
+goreleaser = "2"
 just = "latest"
 prek = "latest"
