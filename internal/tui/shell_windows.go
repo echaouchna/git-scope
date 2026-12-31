@@ -38,7 +38,21 @@ func isExecutable(info fs.FileInfo) bool {
 	return ext != "" && slices.Contains(strings.Split(strings.ToUpper(extensions), ";"), strings.ToUpper(ext))
 }
 
-// editorFields keeps backslashes, which a POSIX shell would take as escapes.
+// editorFields keeps backslashes, which a POSIX shell would take as escapes,
+// except in single quotes, where it keeps them too.
 func editorFields(editor string) ([]string, error) {
-	return shell.Fields(strings.ReplaceAll(editor, `\`, `\\`), nil)
+	var b strings.Builder
+	var quote rune
+	for _, r := range editor {
+		switch {
+		case r == quote:
+			quote = 0
+		case quote == 0 && (r == '\'' || r == '"'):
+			quote = r
+		case r == '\\' && quote != '\'':
+			b.WriteRune(r)
+		}
+		b.WriteRune(r)
+	}
+	return shell.Fields(b.String(), nil)
 }

@@ -73,6 +73,27 @@ func TestRootIsNeverIgnoredAndMayBeASymlink(t *testing.T) {
 	}
 }
 
+func TestSystemDirsAreSkipped(t *testing.T) {
+	testrepo.Setup(t)
+	root := testrepo.Dir(t)
+	testrepo.Git(t, filepath.Join(root, "code", "mine"))
+	for _, dir := range []string{
+		"Library", ".Trash", ".cache", ".local", ".cargo", ".rustup", ".npm", ".nvm",
+		".vscode", ".idea", ".oh-my-zsh", ".ssh", "Google Drive", "Dropbox", "iCloud",
+	} {
+		// An empty .git is enough to be listed, as a broken repository.
+		testrepo.Write(t, filepath.Join(root, dir, "sub", "theirs", ".git", "config"), "")
+	}
+	if got := names(Repos(Options{Roots: []string{root}})); !slices.Equal(got, []string{"mine"}) {
+		t.Errorf("repos = %v", got)
+	}
+	// A root inside one of them was asked for.
+	inside := filepath.Join(root, ".local", "sub")
+	if got := names(Repos(Options{Roots: []string{inside}})); !slices.Equal(got, []string{"theirs"}) {
+		t.Errorf("root in .local: repos = %v", got)
+	}
+}
+
 func TestBrokenRepoReportsError(t *testing.T) {
 	testrepo.Setup(t)
 	root := testrepo.Dir(t)

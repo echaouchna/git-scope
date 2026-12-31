@@ -217,6 +217,7 @@ Notes:
 - `path:vendor/github.com` -> root-relative path/subtree match.
 - `regex:^tmp-` or `/^tmp-/` -> regular expression match.
 - Invalid regex rules are ignored safely.
+- System and tool directories, such as `~/Library`, `.cache`, `.cargo`, `.vscode` and cloud-sync folders, are always skipped. To scan one, make it (or a directory inside it) a root.
 - Linked worktrees and jj workspaces are always listed. Batch actions include them.
 - The dashboard creates this file if it is missing; other commands only read it.
 - `standup` checks recent commits across all local branches by default; add `--current-branch` to limit to current branch only.

@@ -18,8 +18,15 @@ func TestWindowsShell(t *testing.T) {
 	if !slices.ContainsFunc(listAvailableBinaries(), func(s string) bool { return strings.EqualFold(s, "cmd.exe") }) {
 		t.Error("cmd.exe is not listed")
 	}
-	argv, err := editorFields(`"C:\Program Files\Editor\ed.exe" --wait`)
-	if err != nil || !slices.Equal(argv, []string{`C:\Program Files\Editor\ed.exe`, "--wait"}) {
-		t.Errorf("editor = %q, %v", argv, err)
+	for editor, want := range map[string]string{
+		`"C:\Program Files\Editor\ed.exe" --wait`: `C:\Program Files\Editor\ed.exe`,
+		`'C:\Program Files\Editor\ed.exe' --wait`: `C:\Program Files\Editor\ed.exe`,
+		`"C:\it's\ed.exe" --wait`:                 `C:\it's\ed.exe`,
+		`C:\Editor\ed.exe --wait`:                 `C:\Editor\ed.exe`,
+	} {
+		argv, err := editorFields(editor)
+		if err != nil || !slices.Equal(argv, []string{want, "--wait"}) {
+			t.Errorf("editorFields(%s) = %q, %v", editor, argv, err)
+		}
 	}
 }

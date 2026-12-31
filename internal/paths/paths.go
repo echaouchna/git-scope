@@ -70,6 +70,12 @@ func CacheDir() (string, error) {
 func WriteFile(path string, data []byte) error {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
+	} else if target, err := os.Readlink(path); err == nil {
+		// The symlink's target doesn't exist yet.
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		path = target
 	}
 	mode := fs.FileMode(0o644)
 	if info, err := os.Stat(path); err == nil {
