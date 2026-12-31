@@ -3,63 +3,80 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestLoadMissingFileCreatesAndLoadsConfig(t *testing.T) {
+func TestLoadMissingFileUsesDefaultsWithoutCreatingIt(t *testing.T) {
 	t.Parallel()
 
-	tmp := t.TempDir()
-	cfgPath := filepath.Join(tmp, "git-scope", "config.yml")
-
+	cfgPath := filepath.Join(t.TempDir(), "git-scope", "config.yml")
 	cfg, err := Load(cfgPath)
 	if err != nil {
 		t.Fatalf("Load returned error: %v", err)
 	}
-	if cfg == nil {
-		t.Fatal("Load returned nil config")
+	if len(cfg.Roots) == 0 || cfg.Editor == "" || len(cfg.Ignore) == 0 {
+		t.Fatalf("expected defaults, got %+v", cfg)
 	}
-
-	if _, err := os.Stat(cfgPath); err != nil {
-		t.Fatalf("expected config file to be created, stat err=%v", err)
-	}
-
-	if len(cfg.Roots) == 0 {
-		t.Fatal("expected loaded config to include roots")
-	}
-
-	if cfg.Editor == "" {
-		t.Fatal("expected loaded config to include an editor")
+	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+		t.Fatalf("Load must not create the config file, stat err=%v", err)
 	}
 }
 
-func TestSavePersistsBookmarks(t *testing.T) {
+func TestEnsureConfigFileCreatesLoadableTemplate(t *testing.T) {
 	t.Parallel()
 
-	tmp := t.TempDir()
-	cfgPath := filepath.Join(tmp, "git-scope", "config.yml")
+	cfgPath := filepath.Join(t.TempDir(), "git-scope", "config.yml")
+	if created, err := EnsureConfigFile(cfgPath); err != nil || !created {
+		t.Fatalf("EnsureConfigFile = %v, %v", created, err)
+	}
+	if _, err := Load(cfgPath); err != nil {
+		t.Fatalf("template does not load: %v", err)
+	}
+	if created, err := EnsureConfigFile(cfgPath); err != nil || created {
+		t.Fatalf("second EnsureConfigFile = %v, %v", created, err)
+	}
+}
 
+func TestSaveBookmarksKeepsTheRestOfTheFile(t *testing.T) {
+	t.Parallel()
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yml")
+	original := "# my notes\nroots:\n  - ~/code # work\neditor: nvim\n"
+	if err := os.WriteFile(cfgPath, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	cfg, err := Load(cfgPath)
 	if err != nil {
-		t.Fatalf("Load returned error: %v", err)
+		t.Fatal(err)
+	}
+	// Roots given on the command line must not leak into the file.
+	cfg.Roots = []string{"/somewhere/else"}
+	if err := cfg.SaveBookmarks([]string{"/repos/a", "/repos/b"}); err != nil {
+		t.Fatalf("SaveBookmarks: %v", err)
 	}
 
-	cfg.Bookmarks = []string{"~/code/repo-a", filepath.Join(tmp, "repo-b")}
-	if err := cfg.Save(); err != nil {
-		t.Fatalf("Save returned error: %v", err)
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
 	}
-
+	for _, want := range []string{"# my notes", "- ~/code # work", "editor: nvim", "- /repos/a"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("saved config lost %q:\n%s", want, data)
+		}
+	}
 	reloaded, err := Load(cfgPath)
 	if err != nil {
-		t.Fatalf("Reload returned error: %v", err)
+		t.Fatal(err)
 	}
 	if len(reloaded.Bookmarks) != 2 {
-		t.Fatalf("expected 2 bookmarks, got %d", len(reloaded.Bookmarks))
+		t.Fatalf("bookmarks = %v", reloaded.Bookmarks)
 	}
-	if !filepath.IsAbs(reloaded.Bookmarks[0]) {
-		t.Fatalf("expected expanded bookmark path, got %q", reloaded.Bookmarks[0])
+
+	if err := reloaded.SaveBookmarks(nil); err != nil {
+		t.Fatal(err)
 	}
-	if reloaded.ConfigPath != cfgPath {
-		t.Fatalf("expected ConfigPath %q, got %q", cfgPath, reloaded.ConfigPath)
+	if data, _ = os.ReadFile(cfgPath); string(data) != original {
+		t.Fatalf("removing all bookmarks should restore the file, got:\n%s", data)
 	}
 }

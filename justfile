@@ -25,7 +25,7 @@ fmt:
 
 # Verify Go formatting matches gofmt.
 fmt-check:
-  @if [ -n "$$(gofmt -l .)" ]; then \
+  @if [ -n "$(gofmt -l .)" ]; then \
     echo "The following files are not gofmt-formatted:"; \
     gofmt -l .; \
     exit 1; \
@@ -56,6 +56,6 @@ release-dry-run:
 
 # Build tip artifacts locally without publishing.
 tip-dry-run:
-  CHANGELOG_VERSION="$$(awk '/^## \\[/ { line = $$0; sub(/^## \\[/, "", line); sub(/\\].*$$/, "", line); print line; exit }' CHANGELOG.md)" && \
-  GORELEASER_CURRENT_TAG="v$${CHANGELOG_VERSION}-tip.local" \
+  CHANGELOG_VERSION="$(awk '/^## \[/ { line = $0; sub(/^## \[/, "", line); sub(/\].*$/, "", line); print line; exit }' CHANGELOG.md)" && \
+  GORELEASER_CURRENT_TAG="v${CHANGELOG_VERSION}-tip.local" \
   mise exec -- goreleaser release --clean --skip=validate --skip=publish --config .goreleaser-tip.yml

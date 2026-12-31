@@ -1,118 +1,89 @@
+// Package cache stores the last scan so the dashboard can open instantly.
 package cache
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
-	"time"
+	"slices"
 
 	"github.com/echaouchna/git-scope/internal/model"
+	"github.com/echaouchna/git-scope/internal/scan"
 )
 
-// CacheData represents the cached scan results
-type CacheData struct {
-	Repos     []model.Repo `json:"repos"`
-	Timestamp time.Time    `json:"timestamp"`
-	Roots     []string     `json:"roots"`
+// formatVersion changes whenever older cache files must not be reused.
+const formatVersion = 2
+
+// ErrMismatch means the cache was written for other scan options.
+var ErrMismatch = errors.New("cache does not match the scan options")
+
+type contents struct {
+	Version int          `json:"version"`
+	Options scan.Options `json:"options"`
+	Repos   []model.Repo `json:"repos"`
 }
 
-// Store interface for caching repo data
-type Store interface {
-	Load() (*CacheData, error)
-	Save(repos []model.Repo, roots []string) error
-	IsValid(maxAge time.Duration) bool
-}
-
-// FileStore implements Store using a JSON file
-type FileStore struct {
+// Store is a cache file.
+type Store struct {
 	path string
-	data *CacheData
 }
 
-// NewFileStore creates a new file-based cache store
-func NewFileStore() *FileStore {
-	return &FileStore{
-		path: getCachePath(),
-	}
-}
-
-// getCachePath returns the path to the cache file
-func getCachePath() string {
+// Dir returns the directory for git-scope's cache and log files.
+func Dir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return ""
+		return "", err
 	}
-	return filepath.Join(home, ".cache", "git-scope", "repos.json")
+	return filepath.Join(home, ".cache", "git-scope"), nil
 }
 
-// Load reads cached data from disk
-func (s *FileStore) Load() (*CacheData, error) {
+// NewStore returns the store at path.
+func NewStore(path string) *Store {
+	return &Store{path: path}
+}
+
+// Load returns the cached repositories if they were scanned with opts.
+func (s *Store) Load(opts scan.Options) ([]model.Repo, error) {
 	data, err := os.ReadFile(s.path)
 	if err != nil {
 		return nil, err
 	}
-
-	var cache CacheData
-	if err := json.Unmarshal(data, &cache); err != nil {
+	var c contents
+	if err := json.Unmarshal(data, &c); err != nil {
 		return nil, err
 	}
-
-	s.data = &cache
-	return &cache, nil
+	if c.Version != formatVersion || !sameOptions(c.Options, opts) {
+		return nil, ErrMismatch
+	}
+	return c.Repos, nil
 }
 
-// Save writes repos to cache file
-func (s *FileStore) Save(repos []model.Repo, roots []string) error {
-	cache := CacheData{
-		Repos:     repos,
-		Timestamp: time.Now(),
-		Roots:     roots,
-	}
-
-	// Ensure cache directory exists
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return err
-	}
-
-	data, err := json.MarshalIndent(cache, "", "  ")
+// Save replaces the cache. It writes to a temporary file first so a crash or
+// a second instance never leaves a truncated cache behind.
+func (s *Store) Save(repos []model.Repo, opts scan.Options) error {
+	data, err := json.Marshal(contents{Version: formatVersion, Options: opts, Repos: repos})
 	if err != nil {
 		return err
 	}
-
-	return os.WriteFile(s.path, data, 0644)
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "repos-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	_, writeErr := tmp.Write(data)
+	if err := errors.Join(writeErr, tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), s.path)
 }
 
-// IsValid checks if cache is still valid based on max age
-func (s *FileStore) IsValid(maxAge time.Duration) bool {
-	if s.data == nil {
-		return false
-	}
-	return time.Since(s.data.Timestamp) < maxAge
-}
-
-// IsSameRoots checks if cached roots match current roots
-func (s *FileStore) IsSameRoots(roots []string) bool {
-	if s.data == nil || len(s.data.Roots) != len(roots) {
-		return false
-	}
-	for i, r := range roots {
-		if s.data.Roots[i] != r {
-			return false
-		}
-	}
-	return true
-}
-
-// GetTimestamp returns the cache timestamp
-func (s *FileStore) GetTimestamp() time.Time {
-	if s.data == nil {
-		return time.Time{}
-	}
-	return s.data.Timestamp
-}
-
-// Clear removes the cache file
-func (s *FileStore) Clear() error {
-	return os.Remove(s.path)
+func sameOptions(a, b scan.Options) bool {
+	return slices.Equal(a.Roots, b.Roots) &&
+		slices.Equal(a.Ignore, b.Ignore) &&
+		a.IncludeSubmodules == b.IncludeSubmodules
 }

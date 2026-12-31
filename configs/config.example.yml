@@ -28,3 +28,10 @@ ignore:
 # Editor to open repos in (default: code)
 # Options: code, idea, nvim, vim, etc.
 editor: code
+
+# List git submodules as separate repositories (default: false)
+# includeSubmodules: true
+
+# Pinned repos shown in the bookmarks screen.
+# bookmarks:
+#   - ~/code/git-scope

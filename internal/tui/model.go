@@ -1,21 +1,21 @@
 package tui
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/spinner"
-	"github.com/charmbracelet/bubbles/table"
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/table"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/echaouchna/git-scope/internal/config"
-	"github.com/echaouchna/git-scope/internal/fswatch"
 	"github.com/echaouchna/git-scope/internal/model"
+	"github.com/echaouchna/git-scope/internal/vcs"
 )
 
 // State represents the current UI state
@@ -24,7 +24,6 @@ type State int
 const (
 	StateLoading State = iota
 	StateReady
-	StateError
 	StateSearching
 	StateBookmarks
 	StateBookmarkSearch
@@ -36,16 +35,6 @@ const (
 	StateActionLogs
 )
 
-type GitActionType int
-
-const (
-	GitActionNone GitActionType = iota
-	GitActionPullRebase
-	GitActionSwitch
-	GitActionCreateBranch
-	GitActionMergeNoFF
-)
-
 // SortMode represents different sorting options
 type SortMode int
 
@@ -54,6 +43,8 @@ const (
 	SortByName
 	SortByBranch
 	SortByLastCommit
+
+	sortModeCount = iota
 )
 
 // FilterMode represents different filter options
@@ -63,10 +54,15 @@ const (
 	FilterAll FilterMode = iota
 	FilterDirty
 	FilterClean
+	FilterAttention
+	FilterUnpushed
+
+	filterModeCount = iota
 )
 
 // Model is the Bubbletea model for the TUI
 type Model struct {
+	initCmd       tea.Cmd
 	cfg           *config.Config
 	table         table.Model
 	textInput     textinput.Model
@@ -75,7 +71,6 @@ type Model struct {
 	filteredRepos []model.Repo // After filter applied
 	sortedRepos   []model.Repo // After sort applied
 	state         State
-	err           error
 	statusMsg     string
 	width         int
 	height        int
@@ -84,21 +79,20 @@ type Model struct {
 	searchQuery   string
 	bookmarkInput textinput.Model
 	bookmarkQuery string
+	previousQuery string // restored when a search is cancelled
 	// Workspace switch state
 	workspaceInput  textinput.Model
 	workspaceError  string
 	activeWorkspace string
 	// Command palette state
 	commandInput          textinput.Model
-	commandCursor         int
-	commandOffset         int
+	commandList           listCursor
 	commandStandupAuthors []string
 	// Shortcuts overlay state
-	shortcutsCursor int
-	shortcutsOffset int
+	shortcutsList listCursor
 	// Git action modal state
 	gitActionInput          textinput.Model
-	gitActionType           GitActionType
+	gitActionType           vcs.Action
 	gitActionCursor         int
 	gitActionError          string
 	gitActionRunning        bool
@@ -106,8 +100,6 @@ type Model struct {
 	gitActionBranchOptions  []string
 	gitActionBranchMatches  []string
 	gitActionBranchIndex    int
-	gitActionQueue          []model.Repo
-	gitActionExecArgs       []string
 	gitActionRunner         *gitActionRunner
 	gitActionRunID          int
 	gitActionCancelPending  bool
@@ -117,7 +109,6 @@ type Model struct {
 	gitActionCurrentRepo    string
 	gitActionStartedAt      time.Time
 	gitActionLastProgressAt time.Time
-	gitActionRepoTimeout    time.Duration
 	gitActionSuccess        int
 	gitActionFailed         int
 	gitActionFirstError     string
@@ -131,25 +122,17 @@ type Model struct {
 	actionLogsLastQuery     string
 	actionLogsLive          bool
 	actionLogsAutoFollow    bool
-	// Background watcher state
-	repoWatcher         *fswatch.RepoWatcher
-	watchPolling        bool
-	watchRefreshRunning bool
-	watchRefreshPending bool
+	// Scan and background update state
+	scanSeq            int
+	scanAnnounce       bool
+	switchingWorkspace bool
+	watch              watchState
 	// Open repo modal state
-	openRepoName       string
-	openRepoPath       string
-	openRepoChoice     int
-	openRepoOffset     int
-	openRepoInput      textinput.Model
-	openRepoHasNeovim  bool
-	openRepoNeovimBin  string
-	openRepoHasGitUI   bool
-	openRepoGitUIBin   string
-	openRepoHasTig     bool
-	openRepoTigBin     string
-	openRepoBinaries   []string
-	openRepoToolsReady bool
+	openRepo          model.Repo
+	openRepoList      listCursor
+	openRepoInput     textinput.Model
+	openRepoBinaries  []string
+	openRepoInstalled map[string]bool
 	// Star nudge state
 	showStarNudge         bool
 	nudgeShownThisSession bool
@@ -158,35 +141,12 @@ type Model struct {
 	pageSize          int
 	selectedRepoPaths map[string]bool
 	bookmarkedPaths   map[string]bool
-}
-
-type tableLayout struct {
-	tableWidth      int
-	statusWidth     int
-	repoWidth       int
-	branchWidth     int
-	stagedWidth     int
-	modifiedWidth   int
-	untrackedWidth  int
-	lastCommitWidth int
+	inBookmarks       bool
 }
 
 // NewModel creates a new TUI model
 func NewModel(cfg *config.Config) Model {
-	columns := []table.Column{
-		{Title: "Sel", Width: 3},
-		{Title: "Status", Width: 8},
-		{Title: "Repository", Width: 18},
-		{Title: "Branch", Width: 14},
-		{Title: "Staged", Width: 6},
-		{Title: "Modified", Width: 8},
-		{Title: "Untracked", Width: 9},
-		{Title: "Last Commit", Width: 14},
-	}
-
 	t := table.New(
-		table.WithColumns(columns),
-		table.WithRows([]table.Row{}),
 		table.WithFocused(true),
 		table.WithHeight(12),
 	)
@@ -217,45 +177,45 @@ func NewModel(cfg *config.Config) Model {
 	ti := textinput.New()
 	ti.Placeholder = "Search repos..."
 	ti.CharLimit = 50
-	ti.Width = 30
+	ti.SetWidth(30)
 
 	// Create text input for workspace switch
 	wi := textinput.New()
 	wi.Placeholder = "~/projects or /path/to/dir"
 	wi.CharLimit = 200
-	wi.Width = 40
+	wi.SetWidth(40)
 
 	bi := textinput.New()
 	bi.Placeholder = "Fuzzy search bookmarks..."
 	bi.CharLimit = 80
-	bi.Width = 42
+	bi.SetWidth(42)
 
 	ai := textinput.New()
 	ai.Placeholder = "branch name (e.g. main or feature/my-work)"
 	ai.CharLimit = 100
-	ai.Width = 40
+	ai.SetWidth(40)
 
 	ci := textinput.New()
 	ci.Placeholder = "Search commands..."
 	ci.CharLimit = 80
-	ci.Width = 42
+	ci.SetWidth(42)
 
 	li := textinput.New()
 	li.Placeholder = "Filter logs (Tab autocomplete authors)"
 	li.CharLimit = 120
-	li.Width = 58
+	li.SetWidth(58)
 
 	oi := textinput.New()
 	oi.Placeholder = "Search options or type :<command>..."
 	oi.CharLimit = 80
-	oi.Width = 42
+	oi.SetWidth(42)
 
 	// Create spinner with Braille pattern
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
 	sp.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("#7C3AED"))
 
-	return Model{
+	m := Model{
 		cfg:               cfg,
 		table:             t,
 		textInput:         ti,
@@ -270,15 +230,17 @@ func NewModel(cfg *config.Config) Model {
 		sortMode:          SortByDirty,
 		filterMode:        FilterAll,
 		currentPage:       0,
-		pageSize:          cfg.PageSize,
+		pageSize:          15,
 		selectedRepoPaths: map[string]bool{},
 		bookmarkedPaths:   bookmarkLookup(cfg.Bookmarks),
 	}
+	m.initCmd = tea.Batch(m.spinner.Tick, m.startScan(true))
+	return m
 }
 
-// Init initializes the model
+// Init starts the first scan, which may be answered from the cache.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.spinner.Tick, scanReposCmd(m.cfg, false))
+	return m.initCmd
 }
 
 // GetSelectedRepo returns the currently selected repo
@@ -302,7 +264,7 @@ func (m Model) GetSelectedRepo() *model.Repo {
 func (m *Model) applyFilter() {
 	m.filteredRepos = make([]model.Repo, 0, len(m.repos))
 	query := strings.ToLower(strings.TrimSpace(m.activeSearchQuery()))
-	bookmarkOnly := m.isBookmarksView()
+	bookmarkOnly := m.inBookmarks
 
 	for _, r := range m.repos {
 		if bookmarkOnly && !m.bookmarkedPaths[r.Path] {
@@ -315,7 +277,15 @@ func (m *Model) applyFilter() {
 				continue
 			}
 		case FilterClean:
-			if r.Status.IsDirty {
+			if !r.Status.IsClean() {
+				continue
+			}
+		case FilterAttention:
+			if !r.Status.NeedsAttention() {
+				continue
+			}
+		case FilterUnpushed:
+			if r.Status.Ahead == 0 {
 				continue
 			}
 		}
@@ -325,6 +295,7 @@ func (m *Model) applyFilter() {
 			fields := []searchField{
 				{value: strings.ToLower(r.Name), allowFuzzy: true},
 				{value: strings.ToLower(r.Status.Branch), allowFuzzy: true},
+				{value: string(r.VCS), allowFuzzy: false},
 				{value: strings.ToLower(filepath.ToSlash(r.Path)), allowFuzzy: false},
 			}
 
@@ -384,13 +355,12 @@ func searchTermMatchesField(term string, field searchField, allowFuzzy bool) boo
 // fuzzySubsequenceMatch checks whether all query chars appear in order.
 func fuzzySubsequenceMatch(query, value string) bool {
 	q := []rune(query)
-	v := []rune(value)
 	if len(q) == 0 {
 		return true
 	}
 
 	idx := 0
-	for _, ch := range v {
+	for _, ch := range value {
 		if ch == q[idx] {
 			idx++
 			if idx == len(q) {
@@ -407,35 +377,27 @@ func (m *Model) sortRepos() {
 	m.sortedRepos = make([]model.Repo, len(m.filteredRepos))
 	copy(m.sortedRepos, m.filteredRepos)
 
-	switch m.sortMode {
-	case SortByDirty:
-		sort.Slice(m.sortedRepos, func(i, j int) bool {
-			if m.sortedRepos[i].Status.IsDirty != m.sortedRepos[j].Status.IsDirty {
-				return m.sortedRepos[i].Status.IsDirty
+	sort.SliceStable(m.sortedRepos, func(i, j int) bool {
+		a, b := m.sortedRepos[i], m.sortedRepos[j]
+		switch m.sortMode {
+		case SortByDirty:
+			if x, y := a.Status.Severity(), b.Status.Severity(); x != y {
+				return x > y
 			}
-			return m.sortedRepos[i].Name < m.sortedRepos[j].Name
-		})
-	case SortByName:
-		sort.Slice(m.sortedRepos, func(i, j int) bool {
-			return m.sortedRepos[i].Name < m.sortedRepos[j].Name
-		})
-	case SortByBranch:
-		sort.Slice(m.sortedRepos, func(i, j int) bool {
-			return m.sortedRepos[i].Status.Branch < m.sortedRepos[j].Status.Branch
-		})
-	case SortByLastCommit:
-		sort.Slice(m.sortedRepos, func(i, j int) bool {
-			return m.sortedRepos[i].Status.LastCommit.After(m.sortedRepos[j].Status.LastCommit)
-		})
-	}
-}
-
-// updateTable refreshes the table with current filtered and sorted repos
-func (m *Model) updateTable() {
-	m.applyTableLayout()
-	m.applyFilter()
-	m.sortRepos()
-	m.table.SetRows(m.reposToRows(m.getCurrentPageRepos()))
+		case SortByBranch:
+			if a.Status.Branch != b.Status.Branch {
+				return a.Status.Branch < b.Status.Branch
+			}
+		case SortByLastCommit:
+			if !a.Status.LastCommit.Equal(b.Status.LastCommit) {
+				return a.Status.LastCommit.After(b.Status.LastCommit)
+			}
+		}
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		return a.Path < b.Path
+	})
 }
 
 // getTotalPages returns the total number of pages
@@ -466,16 +428,6 @@ func (m Model) getCurrentPageRepos() []model.Repo {
 	return m.sortedRepos[start:end]
 }
 
-// canGoPrev returns true if there's a previous page
-func (m Model) canGoPrev() bool {
-	return m.currentPage > 0
-}
-
-// canGoNext returns true if there's a next page
-func (m Model) canGoNext() bool {
-	return m.currentPage < m.getTotalPages()-1
-}
-
 // resetPage resets pagination to first page
 func (m *Model) resetPage() {
 	m.currentPage = 0
@@ -485,7 +437,7 @@ func (m *Model) resetPage() {
 func (m Model) GetSortModeName() string {
 	switch m.sortMode {
 	case SortByDirty:
-		return "Dirty First"
+		return "Most Urgent"
 	case SortByName:
 		return "Name"
 	case SortByBranch:
@@ -505,164 +457,17 @@ func (m Model) GetFilterModeName() string {
 		return "Dirty Only"
 	case FilterClean:
 		return "Clean Only"
+	case FilterAttention:
+		return "Needs Attention"
+	case FilterUnpushed:
+		return "Unpushed"
 	}
 	return "All"
 }
 
-// reposToRows converts repos to table rows with status indicators
-func (m Model) reposToRows(repos []model.Repo) []table.Row {
-	rows := make([]table.Row, 0, len(repos))
-	for _, r := range repos {
-		lastCommit := "N/A"
-		if !r.Status.LastCommit.IsZero() {
-			lastCommit = r.Status.LastCommit.Format("Jan 02 15:04")
-		}
-
-		// Status indicator with text.
-		status := "○ Clean"
-		if r.Status.IsDirty {
-			status = "● Dirty"
-		}
-
-		repoName := r.Name
-		if m.bookmarkedPaths[r.Path] {
-			repoName += "  ★"
-		}
-
-		selected := " "
-		if m.selectedRepoPaths[r.Path] {
-			selected = "✓"
-		}
-
-		rows = append(rows, table.Row{
-			selected,
-			status,
-			repoName,
-			r.Status.Branch,
-			formatNumber(r.Status.Staged),
-			formatNumber(r.Status.Unstaged),
-			formatNumber(r.Status.Untracked),
-			lastCommit,
-		})
-	}
-	return rows
-}
-
-// truncateString shortens a string with ellipsis
-func truncateString(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen-1] + "…"
-}
-
-// formatNumber formats a number for display
-func formatNumber(n int) string {
-	if n == 0 {
-		return "—"
-	}
-	return fmt.Sprintf("%d", n)
-}
-
-// resizeTable calculates and sets the correct table height based on UI state
-func (m *Model) resizeTable() {
-	// Keep only the strictly necessary overhead so the table expands to fill
-	// most of the viewport height.
-	usedHeight := 9 // header/stats/legend/help/app padding/newlines
-	if m.state == StateSearching || m.searchQuery != "" {
-		usedHeight += 2 // search row + spacing
-	}
-	if m.isBookmarksView() {
-		usedHeight += 2
-	}
-	if m.statusMsg != "" {
-		usedHeight++
-	}
-	if m.showStarNudge {
-		usedHeight++
-	}
-	if m.GetSelectedRepo() != nil {
-		usedHeight++
-	}
-
-	h := m.height - usedHeight
-	if h < 1 {
-		h = 1
-	}
-	m.table.SetHeight(h)
-	// Keep pagination aligned with visible table rows so the table fills
-	// the available vertical space.
-	m.pageSize = h
-	m.applyTableLayout()
-}
-
-func (m *Model) applyTableLayout() {
-	layout := m.currentTableLayout()
-	m.table.SetWidth(layout.tableWidth)
-	m.table.SetColumns([]table.Column{
-		{Title: "Sel", Width: 3},
-		{Title: "Status", Width: layout.statusWidth},
-		{Title: "Repository", Width: layout.repoWidth},
-		{Title: "Branch", Width: layout.branchWidth},
-		{Title: "Staged", Width: layout.stagedWidth},
-		{Title: "Modified", Width: layout.modifiedWidth},
-		{Title: "Untracked", Width: layout.untrackedWidth},
-		{Title: "Last Commit", Width: layout.lastCommitWidth},
-	})
-}
-
-func (m Model) currentTableLayout() tableLayout {
-	tableWidth := m.width - 4
-	if tableWidth < 36 {
-		tableWidth = 36
-	}
-
-	layout := tableLayout{tableWidth: tableWidth}
-
-	// Table cell style uses horizontal padding of 1 on each side for every column.
-	// Reserve that space so computed content widths align with the rendered table.
-	const columnPaddingBudget = 16 // 8 columns * 2 chars
-	const selWidth = 3
-	contentBudget := tableWidth - columnPaddingBudget - selWidth
-	if contentBudget < 14 {
-		contentBudget = 14
-	}
-
-	// Order: status, repo, branch, staged, modified, untracked, lastCommit.
-	mins := []int{5, 7, 6, 1, 1, 1, 5}
-	weights := []int{1, 4, 3, 1, 1, 1, 2}
-
-	totalMin := 0
-	for _, v := range mins {
-		totalMin += v
-	}
-
-	widths := make([]int, len(mins))
-	copy(widths, mins)
-
-	extra := contentBudget - totalMin
-	for extra > 0 {
-		for i := range widths {
-			if extra == 0 {
-				break
-			}
-			widths[i] += weights[i]
-			extra -= weights[i]
-			if extra < 0 {
-				widths[i] += extra
-				extra = 0
-			}
-		}
-	}
-
-	layout.statusWidth = widths[0]
-	layout.repoWidth = widths[1]
-	layout.branchWidth = widths[2]
-	layout.stagedWidth = widths[3]
-	layout.modifiedWidth = widths[4]
-	layout.untrackedWidth = widths[5]
-	layout.lastCommitWidth = widths[6]
-	return layout
+// truncateString shortens a string to a display width, with an ellipsis.
+func truncateString(s string, width int) string {
+	return ansi.Truncate(s, width, "…")
 }
 
 func (m *Model) syncSelectionsWithRepos() {
@@ -690,14 +495,18 @@ func bookmarkLookup(paths []string) map[string]bool {
 }
 
 func (m Model) activeSearchQuery() string {
-	if m.state == StateBookmarks || m.state == StateBookmarkSearch {
+	if m.inBookmarks {
 		return m.bookmarkQuery
 	}
 	return m.searchQuery
 }
 
-func (m Model) isBookmarksView() bool {
-	return m.state == StateBookmarks || m.state == StateBookmarkSearch
+// homeState is the screen that modals return to.
+func (m Model) homeState() State {
+	if m.inBookmarks {
+		return StateBookmarks
+	}
+	return StateReady
 }
 
 func (m Model) bookmarksCount() int {
@@ -713,8 +522,7 @@ func (m *Model) syncConfigBookmarks() error {
 		paths = append(paths, path)
 	}
 	sort.Strings(paths)
-	m.cfg.Bookmarks = paths
-	return m.cfg.Save()
+	return m.cfg.SaveBookmarks(paths)
 }
 
 func (m *Model) toggleCurrentRepoBookmark() (bool, bool, error) {
@@ -742,17 +550,17 @@ func (m *Model) toggleCurrentRepoBookmark() (bool, bool, error) {
 }
 
 func (m *Model) enterBookmarksMode() {
+	m.inBookmarks = true
 	m.state = StateBookmarks
 	m.resetPage()
-	m.resizeTable()
 	m.updateTable()
 }
 
 func (m *Model) exitBookmarksMode() {
+	m.inBookmarks = false
 	m.state = StateReady
 	m.bookmarkInput.Blur()
-	m.resizeTable()
-	m.updateTable()
+	m.refreshTable()
 }
 
 func (m *Model) toggleCurrentRepoSelection() bool {
@@ -831,10 +639,6 @@ func (m Model) targetReposForAction() ([]model.Repo, string) {
 		return nil, "highlighted"
 	}
 	return []model.Repo{*repo}, "highlighted"
-}
-
-func (m Model) gitActionNeedsBranch() bool {
-	return m.gitActionType == GitActionSwitch || m.gitActionType == GitActionCreateBranch || m.gitActionType == GitActionMergeNoFF
 }
 
 func (m Model) currentWorkspacePath() string {

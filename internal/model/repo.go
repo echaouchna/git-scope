@@ -2,22 +2,80 @@ package model
 
 import "time"
 
-// RepoStatus contains the git status information for a repository
+// VCS identifies which tool drives a repository.
+type VCS string
+
+const (
+	Git VCS = "git"
+	JJ  VCS = "jj"
+)
+
+// RepoStatus contains the working-copy status of a repository.
 type RepoStatus struct {
-	Branch     string    `json:"branch"`
-	Ahead      int       `json:"ahead"`
-	Behind     int       `json:"behind"`
-	Staged     int       `json:"staged"`
-	Unstaged   int       `json:"unstaged"`
-	Untracked  int       `json:"untracked"`
+	// Branch is the git branch, or the nearest jj bookmark.
+	Branch string `json:"branch"`
+	// ChangeID is the short jj change ID of the working-copy commit.
+	ChangeID string `json:"change_id,omitempty"`
+	Upstream string `json:"upstream,omitempty"`
+	Ahead    int    `json:"ahead"`
+	Behind   int    `json:"behind"`
+	Staged   int    `json:"staged"`
+	// Unstaged counts modified files. In jj, which has no index, it counts
+	// every file changed in the working-copy commit.
+	Unstaged  int `json:"unstaged"`
+	Untracked int `json:"untracked"`
+	Conflicts int `json:"conflicts"`
+	Stashes   int `json:"stashes"`
+	// Operation is an unfinished operation such as "rebase" or "merge".
+	Operation  string    `json:"operation,omitempty"`
 	LastCommit time.Time `json:"last_commit"`
 	IsDirty    bool      `json:"is_dirty"`
 	ScanError  string    `json:"scan_error,omitempty"`
 }
 
-// Repo represents a git repository with its metadata and status
+// Repo represents a repository with its metadata and status.
 type Repo struct {
-	Name   string     `json:"name"`
-	Path   string     `json:"path"`
-	Status RepoStatus `json:"status"`
+	Name string `json:"name"`
+	Path string `json:"path"`
+	VCS  VCS    `json:"vcs"`
+	// Worktree is true for linked git worktrees and secondary jj workspaces.
+	Worktree bool       `json:"worktree,omitempty"`
+	Status   RepoStatus `json:"status"`
+}
+
+// Severity ranks how urgently a repository needs a look; higher is worse.
+type Severity int
+
+const (
+	SeverityClean Severity = iota
+	SeverityOutOfSync
+	SeverityDirty
+	SeverityConflict
+	SeverityError
+)
+
+// Severity returns the most urgent condition that applies.
+func (s RepoStatus) Severity() Severity {
+	switch {
+	case s.ScanError != "":
+		return SeverityError
+	case s.Conflicts > 0 || s.Operation != "":
+		return SeverityConflict
+	case s.IsDirty:
+		return SeverityDirty
+	case s.Ahead > 0 || s.Behind > 0:
+		return SeverityOutOfSync
+	default:
+		return SeverityClean
+	}
+}
+
+// NeedsAttention reports whether anything is pending in the repository.
+func (s RepoStatus) NeedsAttention() bool {
+	return s.Severity() > SeverityClean
+}
+
+// IsClean reports whether the status is known and the working copy is unchanged.
+func (s RepoStatus) IsClean() bool {
+	return s.Severity() <= SeverityOutOfSync
 }

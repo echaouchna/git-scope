@@ -1,6 +1,6 @@
 # git-scope
 
-> **A fast TUI dashboard to view the git status of all your repositories in one place.** Stop the `cd` -> `git status` loop.
+> **A fast TUI dashboard to view the status of all your git and [jj](https://github.com/jj-vcs/jj) repositories in one place.** Stop the `cd` -> `git status` loop.
 
 [![Go Report Card](https://goreportcard.com/badge/github.com/echaouchna/git-scope)](https://goreportcard.com/report/github.com/echaouchna/git-scope)
 [![GitHub Release](https://img.shields.io/github/v/release/echaouchna/git-scope?color=8B5CF6)](https://github.com/echaouchna/git-scope/releases)
@@ -14,7 +14,7 @@
 git-scope is designed to be safe to run frequently and safe to recommend.
 
 - **Safe by default** — dashboard mode is read-only; write actions are explicit commands
-- **Local-first** — no network access, no telemetry, no accounts
+- **Local-first** — no telemetry, no accounts, and no network access unless you run fetch, pull or push
 - **Predictable** — no background services or daemons
 - **Conservative scope** — focused on visibility, not automation
 
@@ -55,21 +55,36 @@ git-scope
 
 #### Commands
 ```bash
-git-scope              # Launch TUI dashboard
-git-scope init         # Create config file interactively
-git-scope scan         # Scan and print repos (JSON)
-git-scope scan-all     # Full system scan from home directory
-git-scope standup      # Multi-repo standup summary (default: 24h, all branches)
-git-scope standup 3d   # Multi-repo standup for last 3 days
-git-scope standup 3d --current-branch # Limit commits to current branch only
-git-scope standup 3d --author "Jane Doe" # Show commits for one author
-git-scope pull-rebase  # Run git pull --rebase in all discovered repos
-git-scope switch main  # Run git switch main in all discovered repos
-git-scope create-branch feat/x # Run git switch -c feat/x in all discovered repos
-git-scope merge-no-ff release/x # Run git merge --no-ff release/x in all discovered repos
-git-scope issue        # Open GitHub issues page in browser
-git-scope -h           # Show help
+git-scope                       # Open the dashboard
+git-scope ~/code ~/work         # Open it for specific directories
+git-scope status                # List repos that need attention (--all for every repo)
+git-scope scan                  # Print repos as JSON
+git-scope scan-all              # Scan your whole home directory
+git-scope standup               # Summarise recent work (default: 24h, all branches)
+git-scope standup 3d --current-branch
+git-scope standup 3d --author "Jane Doe"
+git-scope init                  # Create the config file interactively
+git-scope issue                 # Open the GitHub issues page
+git-scope help                  # Show all commands and options
 ```
+
+These act on every repository found:
+
+| Command | git | jj |
+| :--- | :--- | :--- |
+| `fetch` | `git fetch --all --prune` | `jj git fetch --all-remotes` |
+| `pull-rebase` | `git pull --rebase` | `jj git fetch --all-remotes`, then `jj rebase` onto `trunk()` |
+| `push` | `git push` | `jj git push` |
+| `switch main` | `git switch main` | `jj new` on the bookmark |
+| `create-branch feat/x` | `git switch -c feat/x` | `jj bookmark create feat/x` on `@` |
+| `merge-no-ff feat/x` | `git merge --no-ff feat/x` | `jj new` with both parents |
+
+All of them except `fetch` list what will run and ask first. Options:
+
+- `--dry-run` (`-n`): only show what would run.
+- `--yes` (`-y`): don't ask. **Scripts need this.**
+- `--jobs N` (`-j`): how many repositories to process at once.
+- `--interactive` (`-i`): one at a time, so that git or ssh can ask for a password.
 
 *By default, it recursively scans the current directory. You can configure permanent root paths later.*
 
@@ -95,19 +110,34 @@ git-scope -h           # Show help
 
   * **📁 Workspace Switch** — Switch root directories without quitting (`w`). Supports `~`, relative paths, and **symlinks**.
   * **🔍 Fast Search** — Find repos by name or branch (`/`).
-  * **🛡️ Dirty Filter** — Instantly show only repos with uncommitted changes (`f`).
-  * **📄 Pagination** — Navigate large repo lists with page-by-page browsing (`[` / `]`). Shows 15 repos per page with a dynamic page indicator.
-  * **🚀 Open Project Menu** — Open the selected repo with Neovim, GitUI, Tig, Tig (`--all`), or VS Code (tools shown only when installed).
+  * **🥋 git and jj** — Both kinds of repository side by side, including colocated ones, linked worktrees and jj workspaces.
+  * **🚦 Most Urgent First** — Errors, conflicts and unfinished merges or rebases come first, then uncommitted changes, then commits to push or pull.
+  * **🛡️ Filters** — Show only dirty, clean or unpushed repos, or everything that needs attention (`f`).
+  * **📄 Pagination** — Navigate large repo lists with page-by-page browsing (`[` / `]`). A page fills the terminal, and moving past the last row turns the page.
+  * **🚀 Open Project Menu** — Open the selected repo with your editor, Neovim, lazygit, GitUI, Tig, jjui, lazyjj or VS Code (shown only when installed and suited to the repo).
   * **🔎 Searchable Open Menu** — Open options can be filtered by typing and are scrollable (`↑/↓`, `PgUp/PgDn`).
   * **☑ Selection Workflow** — Select/deselect repos inline (`Space`), with select/deselect-all (`Ctrl+A`) for filtered results.
-  * **⚙️ In-TUI Git Actions** — Action menu with keyboard navigation and branch autocomplete (`a`).
+  * **⚙️ In-TUI Git Actions** — Pull, switch, create branch, merge, fetch and push, with a preview of the commands and branch autocomplete (`a`).
   * **📦 Batch Actions** — Run actions on selected repos; if none are selected, runs on the highlighted repo.
   * **🌿 Common Branch Suggestions** — For `switch` (and merge suggestions), branch autocomplete only suggests branches common across targets.
   * **📜 Action Logs On Demand** — Logs are available through the `l` shortcut from the dashboard or Git Actions modal.
-  * **👀 Background File Watcher** — Real-time status refresh updates dirty/staged/untracked signals as files change.
-  * **⚡ Blazing Fast** — JSON caching ensures \~10ms launch time even with 50+ repos.
-  * **📊 Dashboard Stats** — See branch name, staged/unstaged counts, and last commit time.
+  * **👀 Background File Watcher** — Only the repos that changed are refreshed. Very large workspaces fall back to polling.
+  * **⚡ Blazing Fast** — The last known state shows at once while a fresh scan runs in the background.
+  * **📊 Dashboard Stats** — See branch, commits to push (`↑`) and pull (`↓`), changed files, stashes and the age of the last commit.
   * **🔗 Symlink Support** — Symlinked directories resolve transparently (great for Codespaces/devcontainers).
+
+-----
+
+## 🥋 jj (Jujutsu) support
+
+Repositories with a `.jj` directory are read with `jj`, whether or not they are colocated with git. If `jj` isn't installed, colocated ones are shown as git repositories.
+
+- **Branch** is the nearest bookmark at or below the working copy, or the change ID if there is none.
+- **Modified** counts the files changed in the working-copy commit (`@`); jj has no staging area.
+- **`↑`** counts commits that are on no remote. **`↓`** counts commits that the bookmark has on the remote and you don't.
+- **Reading status never adds to your operation log.** This needs a jj version with `--no-integrate-operation` (tested with 0.48). With older versions, file changes show up only after your next `jj` command.
+
+Reading a repo with uncommitted changes leaves small unreferenced objects behind, which `jj util gc` removes.
 
 -----
 
@@ -135,16 +165,17 @@ Typical git workflows involve "tunnel vision"—working deep inside one reposito
 | Key | Action |
 | :--- | :--- |
 | `w` | **Switch Workspace** (with Tab completion) |
-| `/` | **Search** repositories (name/branch) |
-| `f` | **Filter** (Cycle: All / Dirty / Clean) |
+| `/` | **Search** repositories (name, branch, path, `git` or `jj`) |
+| `f` | **Filter** (Cycle: All / Dirty / Clean / Needs attention / Unpushed) |
 | `s` | Cycle **Sort** Mode |
-| `1`–`4` | Sort by: Dirty / Name / Branch / Recent |
+| `1`–`4` | Sort by: Most urgent / Name / Branch / Recent |
+| `b` / `B` | Toggle **bookmark** / open bookmarks |
 | `Space` | Select/Deselect current repo |
 | `Ctrl+A` | Select/Deselect all filtered repos |
-| `[` / `]` | **Page Navigation** (Previous / Next) |
+| `[` / `]` or `PgUp` / `PgDn` | **Page Navigation** (Previous / Next) |
 | `Enter` | **Open Project Menu** |
-| `a` | Open **Git Actions** modal (supports batch run) |
-| `l` | Open **Last Action Logs** (from dashboard or actions modal) |
+| `a` | Open the **Actions** modal (supports batch run) |
+| `l` | Open **Last Action Logs** (`Ctrl+L` in the actions modal) |
 | `Ctrl+P` | Open **Command Palette** (search + run commands) |
 | `?` | Show **All Shortcuts** overlay |
 | `c` | **Clear** search & filters |
@@ -175,6 +206,8 @@ ignore:
   - .terraform
 
 editor: code # any executable command available in PATH
+
+includeSubmodules: false # list git submodules as separate repos
 ```
 
 Notes:
@@ -184,7 +217,8 @@ Notes:
 - `path:vendor/github.com` -> root-relative path/subtree match.
 - `regex:^tmp-` or `/^tmp-/` -> regular expression match.
 - Invalid regex rules are ignored safely.
-- Open-project tools (Neovim, GitUI, Tig) appear only if installed on your machine.
+- Linked worktrees and jj workspaces are always listed. Batch actions include them.
+- The dashboard creates this file if it is missing; other commands only read it.
 - `standup` checks recent commits across all local branches by default; add `--current-branch` to limit to current branch only.
 - `standup` supports `--author "<name>"` to filter commit output to a specific contributor.
 - Use `Ctrl+P` (Command Palette) and run `Standup (..., all branches)` by default, or choose `current branch` variants.
@@ -214,7 +248,8 @@ I built `git-scope` to solve the **"Multi-Repo Blindness"** problem. It gives me
   - [x] In-app workspace switching with Tab completion
   - [x] Symlink resolution for devcontainers/Codespaces
   - [x] Background file watcher (real-time updates)
-  - [x] Quick actions (`pull --rebase`, `switch`, `create branch`, `merge --no-ff`)
+  - [x] Quick actions (`pull --rebase`, `switch`, `create branch`, `merge --no-ff`, `fetch`, `push`)
+  - [x] jj (Jujutsu) support
 
 ## ❓ FAQ
 
@@ -228,11 +263,11 @@ git-scope reduces context switching when working across many Git repositories, s
 
 ### Is git-scope safe to use at work?
 
-Yes. git-scope runs entirely locally, has no telemetry, and dashboard mode is read-only. Write operations are only executed when you explicitly run action commands.
+Yes. git-scope has no telemetry, uses the network only when you fetch, pull or push, and the dashboard only reads. Write operations are only executed when you explicitly run action commands.
 
 ### Does git-scope replace git commands?
 
-Not entirely. The TUI focuses on visibility and orientation, and there are optional batch commands for `standup`, `pull --rebase`, `switch`, `create-branch`, and `merge --no-ff`.
+Not entirely. The TUI focuses on visibility and orientation, and there are optional batch commands for `fetch`, `pull --rebase`, `push`, `switch`, `create-branch`, and `merge --no-ff`.
 
 ### Is git-scope suitable for monorepos?
 

@@ -1,24 +1,26 @@
+// Package scan finds repositories and reads their status.
 package scan
 
 import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 
-	"github.com/echaouchna/git-scope/internal/gitstatus"
+	"github.com/echaouchna/git-scope/internal/ignore"
 	"github.com/echaouchna/git-scope/internal/model"
+	"github.com/echaouchna/git-scope/internal/vcs"
 )
 
-// smartIgnorePatterns are always-ignored directories for performance
-// These are system/tool directories that should never contain user repos
-var smartIgnorePatterns = []string{
+// alwaysIgnored are system and tool directories that never hold the user's
+// own repositories.
+var alwaysIgnored = []string{
 	// macOS/Linux system directories
 	"Library", ".Trash", ".cache", ".local",
 	// Package managers & runtimes
@@ -34,214 +36,97 @@ var smartIgnorePatterns = []string{
 	"Google Drive", "OneDrive", "Dropbox", "iCloud",
 }
 
-// ScanRoots recursively scans the given root directories for git repositories
-// It skips directories matching the ignore patterns
-func ScanRoots(roots, ignore []string) ([]model.Repo, error) {
-	// Build ignore rules from user config + smart defaults.
-	// User rules support explicit semantics:
-	// - exact:<name> (or just <name>) for exact directory-name match
-	// - glob:<pattern> for directory-name glob match
-	// - path:<pattern> for repo-root-relative path matching
-	// - regex:<expr> or /expr/ for regex match (name or relative path)
-	ignoreRules := buildIgnoreRules(ignore)
-	for _, pattern := range smartIgnorePatterns {
-		ignoreRules = append(ignoreRules, ignoreRule{
-			kind:    ignoreRuleExact,
-			pattern: pattern,
-		})
-	}
+// Options configures a scan.
+type Options struct {
+	Roots  []string
+	Ignore []string
+	// IncludeSubmodules also lists git submodules as repositories.
+	IncludeSubmodules bool
+}
+
+// Repos finds the repositories under the roots and reads their status. The
+// result is sorted by path and has no duplicates, even if roots overlap.
+func Repos(opts Options) []model.Repo {
+	matcher := ignore.New(append(append([]string{}, alwaysIgnored...), opts.Ignore...)...)
 
 	var mu sync.Mutex
-	var repos []model.Repo
+	found := map[string]model.Repo{}
 	var wg sync.WaitGroup
-
-	for _, root := range roots {
-		// Expand ~ and environment variables
-		root = expandPath(root)
-
-		// Check if root exists
-		if _, err := os.Stat(root); os.IsNotExist(err) {
-			continue
-		}
-
-		wg.Add(1)
-		go func(r string) {
-			defer wg.Done()
-			err := filepath.WalkDir(r, func(path string, d os.DirEntry, err error) error {
-				if err != nil {
-					// Skip directories we can't access
-					return nil
+	for _, root := range opts.Roots {
+		wg.Go(func() {
+			walk(resolveRoot(root), matcher, func(dir string) {
+				info, ok := vcs.Detect(dir)
+				if !ok || (info.Submodule && !opts.IncludeSubmodules) {
+					return
 				}
-
-				// Skip ignored directories
-				if d.IsDir() {
-					relPath, err := filepath.Rel(r, path)
-					if err != nil {
-						relPath = d.Name()
-					}
-					if shouldIgnore(d.Name(), relPath, ignoreRules) {
-						return filepath.SkipDir
-					}
+				mu.Lock()
+				defer mu.Unlock()
+				found[dir] = model.Repo{
+					Name:     filepath.Base(dir),
+					Path:     dir,
+					VCS:      info.VCS,
+					Worktree: info.Worktree,
 				}
-
-				// Found a .git directory
-				if d.IsDir() && d.Name() == ".git" {
-					repoPath := filepath.Dir(path)
-
-					// Resolve to absolute path to get proper repo name
-					// This handles cases where path is "." or relative
-					absPath, err := filepath.Abs(repoPath)
-					if err == nil {
-						repoPath = absPath
-					}
-					repoName := filepath.Base(repoPath)
-
-					repo := model.Repo{
-						Name: repoName,
-						Path: repoPath,
-					}
-
-					mu.Lock()
-					repos = append(repos, repo)
-					mu.Unlock()
-
-					// Don't walk into .git directory
-					return filepath.SkipDir
-				}
-
-				return nil
 			})
-			if err != nil {
-				// Log but don't fail
-				fmt.Fprintf(os.Stderr, "warning: scan error in %s: %v\n", r, err)
-			}
-		}(root)
+		})
 	}
-
 	wg.Wait()
-	return refreshStatusesWithPool(repos, defaultStatusWorkers()), nil
-}
 
-type ignoreRuleKind int
-
-const (
-	ignoreRuleExact ignoreRuleKind = iota
-	ignoreRuleGlob
-	ignoreRulePath
-	ignoreRuleRegex
-)
-
-type ignoreRule struct {
-	kind    ignoreRuleKind
-	pattern string
-	regex   *regexp.Regexp
-}
-
-func buildIgnoreRules(patterns []string) []ignoreRule {
-	rules := make([]ignoreRule, 0, len(patterns))
-	for _, raw := range patterns {
-		p := strings.TrimSpace(raw)
-		if p == "" {
-			continue
-		}
-
-		switch {
-		case strings.HasPrefix(p, "exact:"):
-			v := strings.TrimSpace(strings.TrimPrefix(p, "exact:"))
-			if v != "" {
-				rules = append(rules, ignoreRule{kind: ignoreRuleExact, pattern: v})
-			}
-		case strings.HasPrefix(p, "glob:"):
-			v := strings.TrimSpace(strings.TrimPrefix(p, "glob:"))
-			if v != "" {
-				rules = append(rules, ignoreRule{kind: ignoreRuleGlob, pattern: v})
-			}
-		case strings.HasPrefix(p, "path:"):
-			v := cleanIgnorePath(strings.TrimSpace(strings.TrimPrefix(p, "path:")))
-			if v != "" {
-				rules = append(rules, ignoreRule{kind: ignoreRulePath, pattern: v})
-			}
-		case strings.HasPrefix(p, "regex:"):
-			v := strings.TrimSpace(strings.TrimPrefix(p, "regex:"))
-			if v == "" {
-				continue
-			}
-			re, err := regexp.Compile(v)
-			if err != nil {
-				continue
-			}
-			rules = append(rules, ignoreRule{kind: ignoreRuleRegex, pattern: v, regex: re})
-		case strings.HasPrefix(p, "/") && strings.HasSuffix(p, "/") && len(p) > 2:
-			v := strings.TrimSuffix(strings.TrimPrefix(p, "/"), "/")
-			re, err := regexp.Compile(v)
-			if err != nil {
-				continue
-			}
-			rules = append(rules, ignoreRule{kind: ignoreRuleRegex, pattern: v, regex: re})
-		default:
-			// Default semantics are exact directory-name matching.
-			rules = append(rules, ignoreRule{kind: ignoreRuleExact, pattern: p})
-		}
+	repos := make([]model.Repo, 0, len(found))
+	for _, repo := range found {
+		repos = append(repos, repo)
 	}
-	return rules
+	sort.Slice(repos, func(i, j int) bool { return repos[i].Path < repos[j].Path })
+	return RefreshStatuses(repos)
 }
 
-func cleanIgnorePath(p string) string {
-	p = strings.ReplaceAll(p, "\\", "/")
-	p = strings.Trim(p, "/")
-	if p == "." {
-		return ""
-	}
-	return p
-}
-
-// shouldIgnore checks if a directory name/relative path matches explicit ignore rules.
-// Default semantics for user-provided patterns are exact directory-name matching.
-func shouldIgnore(name, relPath string, rules []ignoreRule) bool {
-	rel := cleanIgnorePath(relPath)
-	for _, rule := range rules {
-		switch rule.kind {
-		case ignoreRuleExact:
-			if name == rule.pattern {
-				return true
-			}
-		case ignoreRuleGlob:
-			if ok, _ := path.Match(rule.pattern, name); ok {
-				return true
-			}
-		case ignoreRulePath:
-			if rel == rule.pattern {
-				return true
-			}
-			prefix := rule.pattern + "/"
-			if strings.HasPrefix(rel, prefix) {
-				return true
-			}
-			if ok, _ := path.Match(rule.pattern, rel); ok {
-				return true
-			}
-		case ignoreRuleRegex:
-			if rule.regex != nil && (rule.regex.MatchString(name) || rule.regex.MatchString(rel)) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// expandPath expands ~ and environment variables in a path
-func expandPath(path string) string {
-	if strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
+// walk calls onRepo for every directory under root that has a .git or .jj entry.
+func walk(root string, matcher *ignore.Matcher, onRepo func(dir string)) {
+	// Errors are skipped: unreadable directories and missing roots are normal.
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return path
+			return nil
 		}
-		path = filepath.Join(home, path[2:])
-	}
-	return os.ExpandEnv(path)
+		// .git is a file in linked worktrees and submodules.
+		if name := d.Name(); name == ".git" || name == ".jj" {
+			onRepo(filepath.Dir(path))
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		// The root was chosen explicitly, so ignore rules don't apply to it.
+		if !d.IsDir() || path == root {
+			return nil
+		}
+		if rel, err := filepath.Rel(root, path); err == nil && matcher.Match(rel) {
+			return filepath.SkipDir
+		}
+		return nil
+	})
 }
 
-// PrintJSON outputs the repos as formatted JSON
+// resolveRoot expands a root to an absolute path. WalkDir does not follow a
+// root that is itself a symlink, so that case is resolved here.
+func resolveRoot(root string) string {
+	if root == "~" || strings.HasPrefix(root, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			root = filepath.Join(home, strings.TrimPrefix(root, "~"))
+		}
+	}
+	root = os.ExpandEnv(root)
+	if abs, err := filepath.Abs(root); err == nil {
+		root = abs
+	}
+	if info, err := os.Lstat(root); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		if resolved, err := filepath.EvalSymlinks(root); err == nil {
+			root = resolved
+		}
+	}
+	return root
+}
+
+// PrintJSON outputs the repos as formatted JSON.
 func PrintJSON(w io.Writer, repos []model.Repo) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
@@ -251,61 +136,36 @@ func PrintJSON(w io.Writer, repos []model.Repo) error {
 	return nil
 }
 
-// RefreshStatuses updates git status for an already-known repository list.
-// It preserves repo identity fields (name/path) and only refreshes status.
+// RefreshStatuses returns a copy of repos with up-to-date statuses.
 func RefreshStatuses(repos []model.Repo) []model.Repo {
-	return refreshStatusesWithPool(repos, defaultStatusWorkers())
-}
-
-func defaultStatusWorkers() int {
-	workers := runtime.NumCPU() * 2
-	if workers < 4 {
-		workers = 4
-	}
-	if workers > 32 {
-		workers = 32
-	}
-	return workers
-}
-
-func refreshStatusesWithPool(repos []model.Repo, maxWorkers int) []model.Repo {
 	out := make([]model.Repo, len(repos))
-	if len(repos) == 0 {
-		return out
-	}
-	if maxWorkers <= 0 {
-		maxWorkers = 1
-	}
-	if maxWorkers > len(repos) {
-		maxWorkers = len(repos)
-	}
-
-	type task struct {
-		idx int
-	}
-
-	tasks := make(chan task, maxWorkers)
-	var wg sync.WaitGroup
-	wg.Add(maxWorkers)
-	for range maxWorkers {
-		go func() {
-			defer wg.Done()
-			for t := range tasks {
-				r := repos[t.idx]
-				status, err := gitstatus.Status(r.Path)
-				r.Status = status
-				if err != nil {
-					r.Status.ScanError = err.Error()
-				}
-				out[t.idx] = r
-			}
-		}()
-	}
-
-	for i := range repos {
-		tasks <- task{idx: i}
-	}
-	close(tasks)
-	wg.Wait()
+	Parallel(len(repos), func(i int) {
+		repo := repos[i]
+		status, err := vcs.Status(repo)
+		if err != nil {
+			status.ScanError = err.Error()
+		}
+		repo.Status = status
+		out[i] = repo
+	})
 	return out
+}
+
+// Parallel calls fn for 0..n-1 on a bounded number of goroutines.
+func Parallel(n int, fn func(i int)) {
+	workers := min(n, max(4, min(32, runtime.NumCPU()*2)))
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for i := range next {
+				fn(i)
+			}
+		})
+	}
+	for i := range n {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
 }

@@ -1,0 +1,158 @@
+package fswatch
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/echaouchna/git-scope/internal/model"
+	"github.com/echaouchna/git-scope/internal/testrepo"
+	"github.com/echaouchna/git-scope/internal/vcs"
+)
+
+func TestMain(m *testing.M) { testrepo.Main(m) }
+
+type result struct {
+	paths []string
+	err   error
+}
+
+// next returns the next report, or false if nothing happens for a while.
+func next(rw *RepoWatcher, wait time.Duration) (result, bool) {
+	ch := make(chan result, 1)
+	go func() {
+		paths, err := rw.Wait()
+		ch <- result{paths, err}
+	}()
+	select {
+	case r := <-ch:
+		return r, true
+	case <-time.After(wait):
+		return result{}, false
+	}
+}
+
+func expect(t *testing.T, rw *RepoWatcher, what, repo string) {
+	t.Helper()
+	r, ok := next(rw, 5*time.Second)
+	if !ok || r.err != nil || !slices.Contains(r.paths, repo) {
+		t.Fatalf("%s: got %+v (reported: %v), want %s", what, r, ok, repo)
+	}
+	settle(t, rw)
+}
+
+// settle drains follow-up events. It fails if they never stop.
+func settle(t *testing.T, rw *RepoWatcher) {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case <-rw.ready:
+		case <-time.After(3 * debounce):
+			return
+		case <-deadline:
+			t.Fatal("events never stopped")
+		}
+	}
+}
+
+func start(t *testing.T, repos []model.Repo, opts Options) *RepoWatcher {
+	t.Helper()
+	rw, err := newRepoWatcher(repos, opts, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rw.Close() })
+	settle(t, rw)
+	return rw
+}
+
+func TestReportsOnlyTheChangedRepo(t *testing.T) {
+	t.Parallel()
+	root := testrepo.Dir(t)
+	a, b := filepath.Join(root, "a"), filepath.Join(root, "a", "nested")
+	testrepo.Git(t, a)
+	testrepo.Git(t, b)
+	testrepo.Write(t, filepath.Join(a, "skip", "x"), "")
+	rw := start(t, []model.Repo{{Path: a, VCS: model.Git}, {Path: b, VCS: model.Git}},
+		Options{Roots: []string{root}, Ignore: []string{"path:a/skip"}})
+
+	testrepo.Write(t, filepath.Join(b, "file"), "changed")
+	r, ok := next(rw, 5*time.Second)
+	if !ok || !slices.Equal(r.paths, []string{b}) {
+		t.Fatalf("got %+v, want only %s", r, b)
+	}
+	settle(t, rw)
+
+	testrepo.Run(t, a, "git", "branch", "build/x")
+	expect(t, rw, "new branch", a)
+
+	testrepo.Write(t, filepath.Join(a, "skip", "x"), "changed")
+	if r, ok := next(rw, 3*debounce); ok {
+		t.Fatalf("ignored path was reported: %+v", r)
+	}
+}
+
+func TestFollowsRecreatedDirectories(t *testing.T) {
+	t.Parallel()
+	a := testrepo.Dir(t)
+	testrepo.Git(t, a)
+	rw := start(t, []model.Repo{{Path: a, VCS: model.Git}}, Options{})
+	dir := filepath.Join(a, "dir")
+	for range 2 {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		expect(t, rw, "mkdir", a)
+		testrepo.Write(t, filepath.Join(dir, "f"), "x")
+		expect(t, rw, "file in new directory", a)
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+		expect(t, rw, "rmdir", a)
+	}
+}
+
+func TestReadingStatusDoesNotTriggerItself(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []model.VCS{model.Git, model.JJ} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			root := testrepo.Dir(t)
+			repo := model.Repo{Path: filepath.Join(root, "repo"), VCS: kind}
+			if kind == model.JJ {
+				testrepo.RequireJJ(t)
+				testrepo.JJ(t, repo.Path, true)
+			} else {
+				testrepo.Git(t, repo.Path)
+			}
+			rw := start(t, []model.Repo{repo}, Options{Roots: []string{root}})
+			testrepo.Write(t, filepath.Join(repo.Path, "file"), "changed")
+			expect(t, rw, "edit", repo.Path)
+			if s, err := vcs.Status(repo); err != nil || !s.IsDirty {
+				t.Fatalf("status = %+v, %v", s, err)
+			}
+			if r, ok := next(rw, 4*debounce); ok {
+				t.Fatalf("reading the status caused an event: %+v", r)
+			}
+		})
+	}
+}
+
+func TestBudgetAndClose(t *testing.T) {
+	t.Parallel()
+	dir := testrepo.Dir(t)
+	testrepo.Git(t, dir)
+	_, err := newRepoWatcher([]model.Repo{{Path: dir, VCS: model.Git}}, Options{}, 5)
+	if !IsResourceLimitError(err) {
+		t.Fatalf("expected a resource limit error, got %v", err)
+	}
+	rw := start(t, []model.Repo{{Path: dir, VCS: model.Git}}, Options{})
+	_ = rw.Close()
+	_ = rw.Close()
+	if r, ok := next(rw, time.Second); !ok || r.err != nil || r.paths != nil {
+		t.Fatalf("Wait after Close = %+v, %v", r, ok)
+	}
+}

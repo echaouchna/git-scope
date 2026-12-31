@@ -12,6 +12,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Dedicated bookmarks screen for viewing only bookmarked repositories.
 - Fuzzy bookmark search within the bookmarks screen.
 - Command Palette entries for opening bookmarks and toggling the current repository bookmark.
+- jj (Jujutsu) support for status, standup and all actions, including colocated repositories and secondary workspaces. Reading status does not touch the operation log.
+- Sync column with commits to push and pull, and a details line with upstream, stashes and unfinished operations.
+- "Needs attention" and "Unpushed" filters.
+- `git-scope status`, a plain-text list of repositories that need attention.
+- `fetch` and `push` actions, on the command line and in the dashboard.
+- `--dry-run`, `--yes`, `--jobs` and `--interactive` for batch commands.
+- Command preview in the actions modal.
+- The configured editor, lazygit, jjui and lazyjj in the open menu.
+- `includeSubmodules` setting.
 
 ### Changed
 - Repository rows now visually mark bookmarked repositories.
@@ -19,6 +28,32 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Clean repository status now uses a distinct hollow-circle icon to avoid colliding visually with the selection checkmark.
 - Command Palette search now uses fuzzy matching for easier command discovery.
 - Shortcuts/help text now includes bookmark actions (`b` to toggle, `B` to open bookmarks).
+- **Breaking:** batch commands that change repositories ask for confirmation. Scripts must pass `--yes`.
+- Batch commands run in parallel with a timeout. Use `--interactive` if git or ssh needs to ask for a password.
+- Repositories are sorted by urgency by default: errors, conflicts, uncommitted changes, then out of sync.
+- The dashboard opens from the cache at any age and refreshes in the background, and only changed repositories are re-read.
+- Only the dashboard creates a missing config file; other commands just read.
+- `pageSize` is no longer read; pages already followed the terminal height.
+- Upgraded to Bubble Tea, Bubbles and Lip Gloss v2, and all other dependencies. Building needs Go 1.26.
+
+### Fixed
+- Repositories with merge conflicts were shown as clean.
+- Repositories whose status could not be read were shown as clean.
+- Linked worktrees were not found.
+- Branch names containing `j`, `k`, `l` or `1`-`4` could not be typed in the actions modal, nor `j` and `k` in other text fields.
+- Enter on an empty branch name switched to the alphabetically first branch.
+- `q` and `Ctrl+C` did nothing while loading.
+- Rescanning after a workspace switch went back to the configured roots.
+- Background refreshes could move a different repository under the cursor, or bring back repositories of the previous workspace.
+- Saving a bookmark rewrote the whole config file, dropping comments and storing roots given on the command line.
+- Roots that are symlinks, or whose own name matches an ignore rule, were skipped.
+- The file watcher ignored `glob:`, `path:` and `regex:` rules and watched the whole git object store.
+- Modals did not fit 80x24 terminals.
+- Mistyped commands opened an empty dashboard instead of reporting an error.
+- `just fmt-check` always failed, and the complexity limit was never applied.
+
+### Removed
+- Unused statistics code.
 
 ## [1.3.0] - 2026-03-08
 
