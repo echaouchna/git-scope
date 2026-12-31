@@ -163,14 +163,29 @@ func (rw *RepoWatcher) fail(err error) {
 	}
 }
 
-// handle records an event and reports whether it can affect a status.
-func (rw *RepoWatcher) handle(event fsnotify.Event) bool {
+// canAffectStatus filters out events that never change a status.
+func canAffectStatus(event fsnotify.Event) bool {
 	const relevant = fsnotify.Write | fsnotify.Create | fsnotify.Remove | fsnotify.Rename
 	if event.Op&relevant == 0 {
 		return false
 	}
 	// Lock files come and go with every command; the real change follows.
 	if name := filepath.Base(event.Name); name == ".git" || name == ".jj" || strings.HasSuffix(name, ".lock") {
+		return false
+	}
+	// Windows also reports the directory that something changed in. It has its
+	// own watch, unless it is ignored.
+	if event.Op&relevant == fsnotify.Write {
+		if info, err := os.Lstat(event.Name); err == nil && info.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
+// handle records an event and reports whether it can affect a status.
+func (rw *RepoWatcher) handle(event fsnotify.Event) bool {
+	if !canAffectStatus(event) {
 		return false
 	}
 

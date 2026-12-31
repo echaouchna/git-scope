@@ -5,13 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.4.1] - Unreleased
+## [1.4.1] - 2026-12-31
 
 ### Fixed
 - In terminals 30 rows high, the last 4 repositories of each page were not shown.
 - `git-scope -config <path> init` wrote to the default path instead.
 - Bookmarks did not match their repository if one of the two paths went through a symlink.
 - On Windows, commands in the open menu needed `sh`, and programs from `PATH` were not listed.
+- On Windows, changes in ignored directories refreshed the repository.
 - Directories that could not be watched still counted towards the file limit of the watcher.
 
 ### Changed
