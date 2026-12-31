@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.5.0] - Unreleased
+## [1.5.0] - 2026-12-31
 
 ### Changed
 - Scans are about 3 times faster. git-scope remembers the directory tree in `~/.cache/git-scope/dirs` and only lists directories again that changed, reads statuses while it still looks for repositories, and starts one git process per repository instead of two.
