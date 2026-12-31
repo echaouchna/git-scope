@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+      - "!v*-tip.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release, such as v1.4.0
+        required: true
 
 permissions:
   contents: write
@@ -11,18 +17,35 @@ permissions:
 jobs:
   goreleaser:
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version: "1.27.x"
           cache: true
+
+      # Tip releases tag the same commits, so GoReleaser could pick a tip tag.
+      - name: Pin the release tags
+        run: |
+          stable='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          if ! [[ "$RELEASE_TAG" =~ $stable ]]; then
+            echo "not a stable version tag: $RELEASE_TAG"
+            exit 1
+          fi
+          previous="$(git tag --merged HEAD --sort=-v:refname | grep -E "$stable" | grep -Fvx "$RELEASE_TAG" | head -n 1 || true)"
+          echo "GORELEASER_CURRENT_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+          if [ -n "$previous" ]; then
+            echo "GORELEASER_PREVIOUS_TAG=$previous" >> "$GITHUB_ENV"
+          fi
 
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v6
