@@ -6,12 +6,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"strings"
 
 	"github.com/echaouchna/git-scope/internal/app"
 	"github.com/echaouchna/git-scope/internal/browser"
 	"github.com/echaouchna/git-scope/internal/config"
+	"github.com/echaouchna/git-scope/internal/paths"
 	"github.com/echaouchna/git-scope/internal/scan"
 	"github.com/echaouchna/git-scope/internal/tui"
 	"github.com/echaouchna/git-scope/internal/vcs"
@@ -64,7 +63,7 @@ func usage(w io.Writer) {
 }
 
 func main() {
-	configPath := flag.String("config", config.DefaultConfigPath(), "Path to config file")
+	configPath := flag.String("config", paths.ConfigFile(), "Path to config file")
 	var showVersion bool
 	flag.BoolVar(&showVersion, "v", false, "Show version")
 	flag.BoolVar(&showVersion, "version", false, "Show version")
@@ -108,8 +107,7 @@ func run(cmd string, args []string, configPath string) error {
 		usage(os.Stdout)
 		return nil
 	case "init":
-		runInit()
-		return nil
+		return runInit(os.Stdin, configPath)
 	case "issue":
 		if err := browser.Open(issuesURL); err != nil {
 			return fmt.Errorf("open browser: %w (visit %s)", err, issuesURL)
@@ -167,18 +165,7 @@ func loadConfig(path string, dirs []string) (*config.Config, error) {
 }
 
 func resolveDir(dir string) (string, error) {
-	path := dir
-	if path == "~" || strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		path = filepath.Join(home, strings.TrimPrefix(path, "~"))
-	}
-	path, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
+	path := paths.Resolve(dir)
 	if info, err := os.Stat(path); err != nil || !info.IsDir() {
 		return "", fmt.Errorf("%q is not a command or a directory (see git-scope help)", dir)
 	}

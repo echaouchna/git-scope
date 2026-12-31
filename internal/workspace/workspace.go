@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/echaouchna/git-scope/internal/paths"
 )
 
 // NormalizeWorkspacePath normalizes a workspace path input from the user.
@@ -15,33 +17,8 @@ func NormalizeWorkspacePath(input string) (string, error) {
 		return "", fmt.Errorf("path cannot be empty")
 	}
 
-	path := input
+	path := paths.Expand(input)
 
-	// Step 1: Expand ~ to home directory
-	if strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("cannot expand ~: %w", err)
-		}
-		path = filepath.Join(home, path[2:])
-	} else if path == "~" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("cannot expand ~: %w", err)
-		}
-		path = home
-	}
-
-	// Step 2: Convert relative paths to absolute
-	if !filepath.IsAbs(path) {
-		absPath, err := filepath.Abs(path)
-		if err != nil {
-			return "", fmt.Errorf("cannot resolve path: %w", err)
-		}
-		path = absPath
-	}
-
-	// Step 3: Check if path exists before resolving symlinks
 	info, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -50,38 +27,11 @@ func NormalizeWorkspacePath(input string) (string, error) {
 		return "", fmt.Errorf("cannot access path: %w", err)
 	}
 
-	// Step 4: Validate it's a directory
 	if !info.IsDir() {
 		return "", fmt.Errorf("path is not a directory: %s", input)
 	}
 
-	// Step 5: Resolve symlinks
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		// If symlink resolution fails, use the original path
-		// (might happen with broken symlinks)
-		return path, nil
-	}
-
-	return resolved, nil
-}
-
-// expandTilde expands ~ to home directory without validation
-func expandTilde(path string) string {
-	if strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return path
-		}
-		return filepath.Join(home, path[2:])
-	} else if path == "~" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return path
-		}
-		return home
-	}
-	return path
+	return paths.Resolve(path), nil
 }
 
 // CompleteDirectoryPath attempts to complete a partial directory path.
@@ -93,10 +43,8 @@ func CompleteDirectoryPath(input string) string {
 		return input
 	}
 
-	path, hadTilde, ok := absoluteCompletionPath(input)
-	if !ok {
-		return input
-	}
+	hadTilde := strings.HasPrefix(input, "~")
+	path := paths.Expand(input)
 	if done := completeExistingDir(path, hadTilde); done != "" {
 		return done
 	}
@@ -116,20 +64,6 @@ func CompleteDirectoryPath(input string) string {
 		return input
 	}
 	return formatCompletionPath(filepath.Join(dir, commonPrefix), hadTilde, false)
-}
-
-func absoluteCompletionPath(input string) (path string, hadTilde bool, ok bool) {
-	hadTilde = strings.HasPrefix(input, "~")
-	path = expandTilde(input)
-	if filepath.IsAbs(path) {
-		return path, hadTilde, true
-	}
-
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		return "", hadTilde, false
-	}
-	return absPath, hadTilde, true
 }
 
 func completeExistingDir(path string, hadTilde bool) string {

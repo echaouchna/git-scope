@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/echaouchna/git-scope/internal/config"
 	"github.com/echaouchna/git-scope/internal/model"
+	"github.com/echaouchna/git-scope/internal/paths"
 	"github.com/echaouchna/git-scope/internal/scan"
 	"github.com/echaouchna/git-scope/internal/testrepo"
 	"github.com/echaouchna/git-scope/internal/vcs"
@@ -100,5 +102,22 @@ func TestBatchAndStatusOutput(t *testing.T) {
 	out.Reset()
 	if err := printStatus(&out, []model.Repo{{Name: "x"}}, true); err != nil || !strings.Contains(out.String(), "Clean") {
 		t.Fatalf("status --all: %v\n%s", err, out.String())
+	}
+}
+
+func TestInitUsesTheGivenConfigPath(t *testing.T) {
+	testrepo.Setup(t)
+	path := filepath.Join(t.TempDir(), "custom.yml")
+	for _, answers := range []string{"~/code\n\nnvim\n", "y\n~/code\n\nnvim\n"} { // create, then overwrite
+		if err := runInit(strings.NewReader(answers), path); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Load(path)
+		if err != nil || cfg.Editor != "nvim" || len(cfg.Roots) != 1 || filepath.Base(cfg.Roots[0]) != "code" {
+			t.Fatalf("config = %+v, %v", cfg, err)
+		}
+	}
+	if _, err := os.Stat(paths.ConfigFile()); !os.IsNotExist(err) {
+		t.Fatal("init also wrote the default config file")
 	}
 }

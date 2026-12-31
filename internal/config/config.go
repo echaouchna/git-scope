@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
+	"github.com/echaouchna/git-scope/internal/paths"
 	"github.com/echaouchna/git-scope/internal/scan"
 	"gopkg.in/yaml.v3"
 )
@@ -106,12 +106,11 @@ func Load(path string) (*Config, error) {
 	}
 	cfg.ConfigPath = path
 
-	// Expand ~ in paths
 	for i, root := range cfg.Roots {
-		cfg.Roots[i] = expandPath(root)
+		cfg.Roots[i] = resolvePath(root)
 	}
 	for i, bookmark := range cfg.Bookmarks {
-		cfg.Bookmarks[i] = expandPath(bookmark)
+		cfg.Bookmarks[i] = resolvePath(bookmark)
 	}
 
 	return cfg, nil
@@ -136,36 +135,10 @@ func EnsureConfigFile(path string) (created bool, err error) {
 	return true, nil
 }
 
-// expandPath expands ~ to user home directory and resolves relative paths
-func expandPath(path string) string {
-	path = os.ExpandEnv(path)
-	if path == "~" || strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return path
-		}
-		path = filepath.Join(home, strings.TrimPrefix(path, "~"))
-	}
-
-	// Handle "." or relative paths - convert to absolute
-	if path == "." || !filepath.IsAbs(path) {
-		absPath, err := filepath.Abs(path)
-		if err != nil {
-			return path
-		}
-		path = absPath
-	}
-
-	return path
-}
-
-// DefaultConfigPath returns the default config file path
-func DefaultConfigPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "./config.yml"
-	}
-	return filepath.Join(home, ".config", "git-scope", "config.yml")
+// resolvePath expands variables and ~, and resolves symlinks. Repositories are
+// compared by path, so roots and bookmarks must be spelled the same way.
+func resolvePath(path string) string {
+	return paths.Resolve(os.ExpandEnv(path))
 }
 
 // ConfigExists checks if a config file exists at the given path
@@ -176,12 +149,6 @@ func ConfigExists(path string) bool {
 
 // CreateConfig creates a new config file at the given path
 func CreateConfig(path string, roots []string, editor string) error {
-	// Ensure directory exists
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("create config dir: %w", err)
-	}
-
 	cfg := &Config{
 		Roots: roots,
 		Ignore: []string{
@@ -205,7 +172,7 @@ func CreateConfig(path string, roots []string, editor string) error {
 	// Add header comment
 	content := "# git-scope configuration\n# Edit this file to customize scanning behavior\n\n" + string(data)
 
-	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+	if err := paths.WriteFile(path, []byte(content)); err != nil {
 		return fmt.Errorf("write config: %w", err)
 	}
 
@@ -214,7 +181,7 @@ func CreateConfig(path string, roots []string, editor string) error {
 
 // SaveBookmarks stores the bookmarks in the config file. Everything else in
 // the file, comments included, stays as the user wrote it.
-func (c *Config) SaveBookmarks(paths []string) error {
+func (c *Config) SaveBookmarks(bookmarks []string) error {
 	if c.ConfigPath == "" {
 		return fmt.Errorf("config path is empty")
 	}
@@ -236,7 +203,7 @@ func (c *Config) SaveBookmarks(paths []string) error {
 	if root.Kind != yaml.MappingNode {
 		return fmt.Errorf("parse config: expected key/value settings")
 	}
-	setBookmarks(root, paths)
+	setBookmarks(root, bookmarks)
 
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)
@@ -244,30 +211,30 @@ func (c *Config) SaveBookmarks(paths []string) error {
 	if err := enc.Encode(&doc); err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}
-	if err := os.WriteFile(c.ConfigPath, out.Bytes(), 0o644); err != nil {
+	if err := paths.WriteFile(c.ConfigPath, out.Bytes()); err != nil {
 		return fmt.Errorf("write config: %w", err)
 	}
-	c.Bookmarks = paths
+	c.Bookmarks = bookmarks
 	return nil
 }
 
-func setBookmarks(root *yaml.Node, paths []string) {
+func setBookmarks(root *yaml.Node, bookmarks []string) {
 	value := &yaml.Node{Kind: yaml.SequenceNode}
-	for _, path := range paths {
+	for _, path := range bookmarks {
 		value.Content = append(value.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: path})
 	}
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		if root.Content[i].Value != "bookmarks" {
 			continue
 		}
-		if len(paths) == 0 {
+		if len(bookmarks) == 0 {
 			root.Content = append(root.Content[:i], root.Content[i+2:]...)
 		} else {
 			root.Content[i+1] = value
 		}
 		return
 	}
-	if len(paths) > 0 {
+	if len(bookmarks) > 0 {
 		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "bookmarks"}, value)
 	}
 }

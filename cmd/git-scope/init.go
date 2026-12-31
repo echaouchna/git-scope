@@ -3,7 +3,7 @@ package main
 import (
 	"bufio"
 	"fmt"
-	"log"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,8 +54,8 @@ func smartDefaults() []string {
 }
 
 // runInit creates a config file interactively
-func runInit() {
-	configPath := config.DefaultConfigPath()
+func runInit(in io.Reader, configPath string) error {
+	reader := bufio.NewReader(in)
 
 	fmt.Println("git-scope init — Setup your configuration")
 	fmt.Println()
@@ -64,16 +64,13 @@ func runInit() {
 	if config.ConfigExists(configPath) {
 		fmt.Printf("Config file already exists at: %s\n", configPath)
 		fmt.Print("Overwrite? [y/N]: ")
-		reader := bufio.NewReader(os.Stdin)
 		answer, _ := reader.ReadString('\n')
 		answer = strings.TrimSpace(strings.ToLower(answer))
 		if answer != "y" && answer != "yes" {
 			fmt.Println("Aborted.")
-			return
+			return nil
 		}
 	}
-
-	reader := bufio.NewReader(os.Stdin)
 
 	// Get directories
 	fmt.Println("Enter directories to scan for git repos (one per line, empty line to finish):")
@@ -112,7 +109,7 @@ func runInit() {
 				dirs = detected
 			} else {
 				fmt.Println("No directories configured. Run 'git-scope init' again to set up.")
-				return
+				return nil
 			}
 		}
 	}
@@ -127,7 +124,7 @@ func runInit() {
 
 	// Create config
 	if err := config.CreateConfig(configPath, dirs, editor); err != nil {
-		log.Fatalf("Failed to create config: %v", err)
+		return fmt.Errorf("create config: %w", err)
 	}
 
 	fmt.Printf("\n✅ Config created successfully!\n")
@@ -139,4 +136,5 @@ func runInit() {
 	}
 	fmt.Printf("   Editor: %s\n", editor)
 	fmt.Println("\n🚀 Run 'git-scope' to launch the dashboard!")
+	return nil
 }

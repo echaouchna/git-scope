@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"slices"
 
 	"github.com/echaouchna/git-scope/internal/model"
+	"github.com/echaouchna/git-scope/internal/paths"
 	"github.com/echaouchna/git-scope/internal/scan"
 )
 
@@ -27,15 +27,6 @@ type contents struct {
 // Store is a cache file.
 type Store struct {
 	path string
-}
-
-// Dir returns the directory for git-scope's cache and log files.
-func Dir() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".cache", "git-scope"), nil
 }
 
 // NewStore returns the store at path.
@@ -59,27 +50,13 @@ func (s *Store) Load(opts scan.Options) ([]model.Repo, error) {
 	return c.Repos, nil
 }
 
-// Save replaces the cache. It writes to a temporary file first so a crash or
-// a second instance never leaves a truncated cache behind.
+// Save replaces the cache.
 func (s *Store) Save(repos []model.Repo, opts scan.Options) error {
 	data, err := json.Marshal(contents{Version: formatVersion, Options: opts, Repos: repos})
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, "repos-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	_, writeErr := tmp.Write(data)
-	if err := errors.Join(writeErr, tmp.Close()); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), s.path)
+	return paths.WriteFile(s.path, data)
 }
 
 func sameOptions(a, b scan.Options) bool {

@@ -72,8 +72,8 @@ jobs:
           go build ./...
           go vet ./...
 
-      - name: Test platform-independent packages
-        run: go test ./internal/ignore ./internal/model ./internal/config ./internal/cache
+      - name: Test
+        run: go test ./...
 
   lint:
     runs-on: ubuntu-latest
