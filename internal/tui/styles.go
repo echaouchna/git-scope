@@ -1,6 +1,9 @@
 package tui
 
 import (
+	"image/color"
+
+	"charm.land/bubbles/v2/table"
 	"charm.land/lipgloss/v2"
 )
 
@@ -29,6 +32,20 @@ var (
 	textSecondary = lipgloss.Color("#8b949e") // Secondary/muted
 	textTertiary  = lipgloss.Color("#6e7681") // Tertiary/hints
 
+	// Text on colored backgrounds
+	textOnDark   = lipgloss.Color("#FFFFFF")
+	textOnBright = lipgloss.Color("#000000")
+	textOnPastel = lipgloss.Color("#111827")
+
+	// Colors with a single purpose
+	disabledColor = lipgloss.Color("#8B82B8")
+	versionColor  = lipgloss.Color("#6B7280")
+	bookmarkColor = lipgloss.Color("#FBBF24")
+	pathColor     = lipgloss.Color("#93C5FD")
+	infoColor     = lipgloss.Color("#60A5FA")
+	cyanColor     = lipgloss.Color("#22D3EE")
+	nudgeColor    = lipgloss.Color("#FCD34D")
+
 	// Legacy aliases for compatibility
 	textColor  = textPrimary
 	mutedColor = textSecondary
@@ -43,7 +60,7 @@ var (
 	// Header / Title
 	titleStyle = lipgloss.NewStyle().
 			Bold(true).
-			Foreground(lipgloss.Color("#FFFFFF")).
+			Foreground(textOnDark).
 			Background(primaryColor).
 			Padding(0, 2).
 			MarginBottom(1)
@@ -59,30 +76,6 @@ var (
 			Background(bgSurface).
 			Padding(0, 1).
 			MarginRight(1)
-
-	dirtyBadgeStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#000000")).
-			Background(dirtyColor).
-			Padding(0, 1).
-			Bold(true)
-
-	cleanBadgeStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#000000")).
-			Background(cleanColor).
-			Padding(0, 1).
-			Bold(true)
-
-	brokenBadgeStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#FFFFFF")).
-				Background(errorColor).
-				Padding(0, 1).
-				Bold(true)
-
-	unpushedBadgeStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#000000")).
-				Background(lipgloss.Color("#22D3EE")).
-				Padding(0, 1).
-				Bold(true)
 
 	// Keybindings bar styles (Tuimorphic - always visible at bottom)
 	keyBindingsBarStyle = lipgloss.NewStyle().
@@ -139,6 +132,77 @@ var (
 	legendStyle = lipgloss.NewStyle().
 			Foreground(textTertiary)
 )
+
+// Plain text styles
+var (
+	textStyle    = lipgloss.NewStyle().Foreground(textPrimary)
+	mutedStyle   = lipgloss.NewStyle().Foreground(mutedColor)
+	successStyle = lipgloss.NewStyle().Foreground(cleanColor)
+	warningStyle = lipgloss.NewStyle().Foreground(accentColor)
+	errorStyle   = lipgloss.NewStyle().Foreground(errorColor)
+	versionStyle = lipgloss.NewStyle().Foreground(versionColor)
+	spinnerStyle = lipgloss.NewStyle().Foreground(primaryColor)
+	nudgeStyle   = lipgloss.NewStyle().Foreground(nudgeColor).Italic(true)
+
+	successBoldStyle = successStyle.Bold(true)
+	warningBoldStyle = warningStyle.Bold(true)
+	errorBoldStyle   = errorStyle.Bold(true)
+
+	// Titles and the highlighted line of a list
+	highlightStyle    = lipgloss.NewStyle().Foreground(primaryDim).Bold(true)
+	highlightDimStyle = lipgloss.NewStyle().Foreground(disabledColor).Bold(true)
+
+	// Labels of text fields
+	labelStyle = lipgloss.NewStyle().Foreground(primaryColor).Bold(true)
+
+	// Lines of the log screen
+	logRepoStyle   = lipgloss.NewStyle().Foreground(infoColor).Bold(true)
+	logBranchStyle = lipgloss.NewStyle().Foreground(cyanColor)
+)
+
+// Badges and boxes
+var (
+	accentBadgeStyle   = badge(textOnDark, primaryColor)
+	pageBadgeStyle     = badge(textOnDark, secondaryColor)
+	pathBadgeStyle     = badge(textPrimary, bgSurface)
+	pathLabelStyle     = badge(textOnPastel, pathColor).Bold(true)
+	bookmarkBadgeStyle = badge(textOnPastel, bookmarkColor).Bold(true)
+	selectedBadgeStyle = badge(textOnBright, accentColor).Bold(true)
+	filterBadgeStyle   = badge(textOnBright, infoColor).Bold(true)
+	dirtyBadgeStyle    = badge(textOnBright, dirtyColor).Bold(true)
+	cleanBadgeStyle    = badge(textOnBright, cleanColor).Bold(true)
+	brokenBadgeStyle   = badge(textOnDark, errorColor).Bold(true)
+	unpushedBadgeStyle = badge(textOnBright, cyanColor).Bold(true)
+
+	searchBoxStyle   = inputBox(primaryColor)
+	bookmarkBoxStyle = inputBox(accentColor)
+)
+
+func badge(text, background color.Color) lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(text).Background(background).Padding(0, 1)
+}
+
+func inputBox(border color.Color) lipgloss.Style {
+	return lipgloss.NewStyle().BorderStyle(lipgloss.RoundedBorder()).BorderForeground(border).Padding(0, 1)
+}
+
+func tableStyles() table.Styles {
+	s := table.DefaultStyles()
+	s.Header = s.Header.
+		BorderStyle(lipgloss.NormalBorder()).
+		BorderForeground(primaryColor).
+		BorderBottom(true).
+		Bold(true).
+		Foreground(textOnDark).
+		Background(primaryColor).
+		Padding(0, 1)
+	s.Selected = s.Selected.
+		Foreground(textOnBright).
+		Background(primaryDim).
+		Bold(true)
+	s.Cell = s.Cell.Padding(0, 1)
+	return s
+}
 
 // Simpler logo for compact mode
 func compactLogo() string {

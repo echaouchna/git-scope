@@ -116,7 +116,7 @@ func (m Model) repoLabel(r model.Repo) string {
 	if r.Worktree {
 		name += " ⎇"
 	}
-	if m.bookmarkedPaths[r.Path] {
+	if m.bookmarks.paths[r.Path] {
 		name += " ★"
 	}
 	return name

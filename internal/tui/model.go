@@ -5,17 +5,14 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/table"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/echaouchna/git-scope/internal/config"
 	"github.com/echaouchna/git-scope/internal/model"
-	"github.com/echaouchna/git-scope/internal/vcs"
 )
 
 // State represents the current UI state
@@ -60,182 +57,73 @@ const (
 	filterModeCount = iota
 )
 
-// Model is the Bubbletea model for the TUI
+// Model is the Bubbletea model for the TUI. The state of each screen has a
+// type of its own in state.go.
 type Model struct {
-	initCmd       tea.Cmd
-	cfg           *config.Config
-	table         table.Model
-	textInput     textinput.Model
-	spinner       spinner.Model
+	initCmd   tea.Cmd
+	cfg       *config.Config
+	state     State
+	statusMsg string
+	width     int
+	height    int
+	table     table.Model
+	spinner   spinner.Model
+
 	repos         []model.Repo
 	filteredRepos []model.Repo // After filter applied
 	sortedRepos   []model.Repo // After sort applied
-	state         State
-	statusMsg     string
-	width         int
-	height        int
 	sortMode      SortMode
 	filterMode    FilterMode
-	searchQuery   string
-	bookmarkInput textinput.Model
-	bookmarkQuery string
-	previousQuery string // restored when a search is cancelled
-	// Workspace switch state
-	workspaceInput  textinput.Model
-	workspaceError  string
-	activeWorkspace string
-	// Command palette state
-	commandInput          textinput.Model
-	commandList           listCursor
-	commandStandupAuthors []string
-	// Shortcuts overlay state
-	shortcutsList listCursor
-	// Git action modal state
-	gitActionInput          textinput.Model
-	gitActionType           vcs.Action
-	gitActionCursor         int
-	gitActionError          string
-	gitActionRunning        bool
-	gitActionLoadingBranch  bool
-	gitActionBranchOptions  []string
-	gitActionBranchMatches  []string
-	gitActionBranchIndex    int
-	gitActionRunner         *gitActionRunner
-	gitActionRunID          int
-	gitActionCancelPending  bool
-	gitActionScopeName      string
-	gitActionProgressIdx    int
-	gitActionProgressTotal  int
-	gitActionCurrentRepo    string
-	gitActionStartedAt      time.Time
-	gitActionLastProgressAt time.Time
-	gitActionSuccess        int
-	gitActionFailed         int
-	gitActionFirstError     string
-	gitActionLogLines       []string
-	gitActionLogOffset      int
-	lastActionLogLines      []string
-	lastActionSummary       string
-	actionLogsReturnState   State
-	actionLogsInput         textinput.Model
-	actionLogsAutocomplete  int
-	actionLogsLastQuery     string
-	actionLogsLive          bool
-	actionLogsAutoFollow    bool
-	// Scan and background update state
-	scanSeq            int
-	scanAnnounce       bool
-	switchingWorkspace bool
-	watch              watchState
-	// Open repo modal state
-	openRepo          model.Repo
-	openRepoList      listCursor
-	openRepoInput     textinput.Model
-	openRepoBinaries  []string
-	openRepoInstalled map[string]bool
-	// Star nudge state
-	showStarNudge         bool
-	nudgeShownThisSession bool
-	// Pagination state
-	currentPage       int
-	pageSize          int
+	currentPage   int
+	pageSize      int
+
 	selectedRepoPaths map[string]bool
-	bookmarkedPaths   map[string]bool
-	inBookmarks       bool
+
+	search        searchState
+	bookmarks     bookmarksState
+	workspace     workspaceState
+	palette       paletteState
+	shortcutsList listCursor
+	action        actionState
+	logs          logsState
+	open          openState
+	scan          scanState
+	watch         watchState
+	nudge         nudgeState
 }
 
 // NewModel creates a new TUI model
 func NewModel(cfg *config.Config) Model {
-	t := table.New(
-		table.WithFocused(true),
-		table.WithHeight(12),
-	)
-
-	// Apply modern table styles with strong highlighting
-	s := table.DefaultStyles()
-	s.Header = s.Header.
-		BorderStyle(lipgloss.NormalBorder()).
-		BorderForeground(lipgloss.Color("#7C3AED")).
-		BorderBottom(true).
-		Bold(true).
-		Foreground(lipgloss.Color("#FFFFFF")).
-		Background(lipgloss.Color("#7C3AED")).
-		Padding(0, 1)
-
-	// Strong row highlighting
-	s.Selected = s.Selected.
-		Foreground(lipgloss.Color("#000000")).
-		Background(lipgloss.Color("#A78BFA")).
-		Bold(true)
-
-	s.Cell = s.Cell.
-		Padding(0, 1)
-
-	t.SetStyles(s)
-
-	// Create text input for search
-	ti := textinput.New()
-	ti.Placeholder = "Search repos..."
-	ti.CharLimit = 50
-	ti.SetWidth(30)
-
-	// Create text input for workspace switch
-	wi := textinput.New()
-	wi.Placeholder = "~/projects or /path/to/dir"
-	wi.CharLimit = 200
-	wi.SetWidth(40)
-
-	bi := textinput.New()
-	bi.Placeholder = "Fuzzy search bookmarks..."
-	bi.CharLimit = 80
-	bi.SetWidth(42)
-
-	ai := textinput.New()
-	ai.Placeholder = "branch name (e.g. main or feature/my-work)"
-	ai.CharLimit = 100
-	ai.SetWidth(40)
-
-	ci := textinput.New()
-	ci.Placeholder = "Search commands..."
-	ci.CharLimit = 80
-	ci.SetWidth(42)
-
-	li := textinput.New()
-	li.Placeholder = "Filter logs (Tab autocomplete authors)"
-	li.CharLimit = 120
-	li.SetWidth(58)
-
-	oi := textinput.New()
-	oi.Placeholder = "Search options or type :<command>..."
-	oi.CharLimit = 80
-	oi.SetWidth(42)
-
-	// Create spinner with Braille pattern
-	sp := spinner.New()
-	sp.Spinner = spinner.Dot
-	sp.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("#7C3AED"))
-
 	m := Model{
 		cfg:               cfg,
-		table:             t,
-		textInput:         ti,
-		bookmarkInput:     bi,
-		workspaceInput:    wi,
-		gitActionInput:    ai,
-		commandInput:      ci,
-		actionLogsInput:   li,
-		openRepoInput:     oi,
-		spinner:           sp,
 		state:             StateLoading,
+		table:             table.New(table.WithFocused(true), table.WithHeight(12), table.WithStyles(tableStyles())),
+		spinner:           spinner.New(spinner.WithSpinner(spinner.Dot), spinner.WithStyle(spinnerStyle)),
 		sortMode:          SortByDirty,
 		filterMode:        FilterAll,
-		currentPage:       0,
 		pageSize:          15,
 		selectedRepoPaths: map[string]bool{},
-		bookmarkedPaths:   bookmarkLookup(cfg.Bookmarks),
+		search:            searchState{input: newInput("Search repos...", 50, 30)},
+		bookmarks: bookmarksState{
+			input: newInput("Fuzzy search bookmarks...", 80, 42),
+			paths: bookmarkLookup(cfg.Bookmarks),
+		},
+		workspace: workspaceState{input: newInput("~/projects or /path/to/dir", 200, 40)},
+		palette:   paletteState{input: newInput("Search commands...", 80, 42)},
+		action:    actionState{input: newInput("branch name (e.g. main or feature/my-work)", 100, 40)},
+		logs:      logsState{input: newInput("Filter logs (Tab autocomplete authors)", 120, 58)},
+		open:      openState{input: newInput("Search options or type :<command>...", 80, 42)},
 	}
 	m.initCmd = tea.Batch(m.spinner.Tick, m.startScan(true))
 	return m
+}
+
+func newInput(placeholder string, limit, width int) textinput.Model {
+	input := textinput.New()
+	input.Placeholder = placeholder
+	input.CharLimit = limit
+	input.SetWidth(width)
+	return input
 }
 
 // Init starts the first scan, which may be answered from the cache.
@@ -264,10 +152,10 @@ func (m Model) GetSelectedRepo() *model.Repo {
 func (m *Model) applyFilter() {
 	m.filteredRepos = make([]model.Repo, 0, len(m.repos))
 	query := strings.ToLower(strings.TrimSpace(m.activeSearchQuery()))
-	bookmarkOnly := m.inBookmarks
+	bookmarkOnly := m.bookmarks.open
 
 	for _, r := range m.repos {
-		if bookmarkOnly && !m.bookmarkedPaths[r.Path] {
+		if bookmarkOnly && !m.bookmarks.paths[r.Path] {
 			continue
 		}
 		// Apply filter mode
@@ -495,30 +383,30 @@ func bookmarkLookup(paths []string) map[string]bool {
 }
 
 func (m Model) activeSearchQuery() string {
-	if m.inBookmarks {
-		return m.bookmarkQuery
+	if m.bookmarks.open {
+		return m.bookmarks.query
 	}
-	return m.searchQuery
+	return m.search.query
 }
 
 // homeState is the screen that modals return to.
 func (m Model) homeState() State {
-	if m.inBookmarks {
+	if m.bookmarks.open {
 		return StateBookmarks
 	}
 	return StateReady
 }
 
 func (m Model) bookmarksCount() int {
-	return len(m.bookmarkedPaths)
+	return len(m.bookmarks.paths)
 }
 
 func (m *Model) syncConfigBookmarks() error {
 	if m.cfg == nil {
 		return nil
 	}
-	paths := make([]string, 0, len(m.bookmarkedPaths))
-	for path := range m.bookmarkedPaths {
+	paths := make([]string, 0, len(m.bookmarks.paths))
+	for path := range m.bookmarks.paths {
 		paths = append(paths, path)
 	}
 	sort.Strings(paths)
@@ -531,18 +419,18 @@ func (m *Model) toggleCurrentRepoBookmark() (bool, bool, error) {
 		return false, false, nil
 	}
 
-	bookmarked := !m.bookmarkedPaths[repo.Path]
+	bookmarked := !m.bookmarks.paths[repo.Path]
 	if bookmarked {
-		m.bookmarkedPaths[repo.Path] = true
+		m.bookmarks.paths[repo.Path] = true
 	} else {
-		delete(m.bookmarkedPaths, repo.Path)
+		delete(m.bookmarks.paths, repo.Path)
 	}
 
 	if err := m.syncConfigBookmarks(); err != nil {
 		if bookmarked {
-			delete(m.bookmarkedPaths, repo.Path)
+			delete(m.bookmarks.paths, repo.Path)
 		} else {
-			m.bookmarkedPaths[repo.Path] = true
+			m.bookmarks.paths[repo.Path] = true
 		}
 		return false, false, err
 	}
@@ -550,16 +438,16 @@ func (m *Model) toggleCurrentRepoBookmark() (bool, bool, error) {
 }
 
 func (m *Model) enterBookmarksMode() {
-	m.inBookmarks = true
+	m.bookmarks.open = true
 	m.state = StateBookmarks
 	m.resetPage()
 	m.updateTable()
 }
 
 func (m *Model) exitBookmarksMode() {
-	m.inBookmarks = false
+	m.bookmarks.open = false
 	m.state = StateReady
-	m.bookmarkInput.Blur()
+	m.bookmarks.input.Blur()
 	m.refreshTable()
 }
 
@@ -642,8 +530,8 @@ func (m Model) targetReposForAction() ([]model.Repo, string) {
 }
 
 func (m Model) currentWorkspacePath() string {
-	if m.activeWorkspace != "" {
-		return m.activeWorkspace
+	if m.workspace.active != "" {
+		return m.workspace.active
 	}
 	if len(m.cfg.Roots) > 0 && m.cfg.Roots[0] != "" {
 		return m.cfg.Roots[0]

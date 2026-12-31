@@ -15,10 +15,10 @@ type commandItem struct {
 
 func (m *Model) enterCommandPaletteMode() tea.Cmd {
 	m.state = StateCommandPalette
-	m.commandList = listCursor{}
-	m.commandStandupAuthors = nil
-	m.commandInput.SetValue("")
-	focus := m.commandInput.Focus()
+	m.palette.list = listCursor{}
+	m.palette.authors = nil
+	m.palette.input.SetValue("")
+	focus := m.palette.input.Focus()
 	if len(m.repos) == 0 {
 		return focus
 	}
@@ -26,20 +26,20 @@ func (m *Model) enterCommandPaletteMode() tea.Cmd {
 }
 
 func (m *Model) enterActionLogsMode() {
-	live := m.state == StateGitAction && m.gitActionRunning
-	m.actionLogsReturnState = m.state
+	live := m.state == StateGitAction && m.action.run.active
+	m.logs.returnState = m.state
 	m.state = StateActionLogs
-	m.actionLogsInput.SetValue("")
-	m.actionLogsInput.Focus()
-	m.actionLogsAutocomplete = 0
-	m.actionLogsLastQuery = ""
-	m.actionLogsLive = live
-	m.actionLogsAutoFollow = live
+	m.logs.input.SetValue("")
+	m.logs.input.Focus()
+	m.logs.nextMatch = 0
+	m.logs.typed = ""
+	m.logs.live = live
+	m.logs.follow = live
 	if live {
 		m.setActionLogsOffsetToBottom()
 		return
 	}
-	m.gitActionLogOffset = 0
+	m.logs.offset = 0
 }
 
 func (m Model) commandPaletteItems() []commandItem {
@@ -68,7 +68,7 @@ func (m Model) commandPaletteItems() []commandItem {
 		{label: "Show last action logs", key: "action_logs"},
 		{label: "Quit", key: "quit"},
 	}
-	for _, author := range m.commandStandupAuthors {
+	for _, author := range m.palette.authors {
 		items = append(items, commandItem{
 			label: fmt.Sprintf("Standup (24h, all branches) by %s", author),
 			key:   "standup_author:" + author,
@@ -79,7 +79,7 @@ func (m Model) commandPaletteItems() []commandItem {
 
 func (m Model) filteredCommandItems() []commandItem {
 	items := m.commandPaletteItems()
-	query := strings.ToLower(strings.TrimSpace(m.commandInput.Value()))
+	query := strings.ToLower(strings.TrimSpace(m.palette.input.Value()))
 	if query == "" {
 		return items
 	}
@@ -166,7 +166,7 @@ func (m Model) runCommand(command string) (tea.Model, tea.Cmd) {
 		m.state = StateShortcuts
 		m.shortcutsList = listCursor{}
 	case "action_logs":
-		if len(m.lastActionLogLines) == 0 {
+		if len(m.logs.lines) == 0 {
 			m.statusMsg = "No action logs yet"
 			return m, nil
 		}
@@ -224,8 +224,8 @@ func (m Model) runParameterCommand(command string) (tea.Model, tea.Cmd) {
 		m.enterGitActionMode()
 		for i, item := range gitActionMenu {
 			if string(item.action) == value {
-				m.gitActionCursor = i
-				m.gitActionType = item.action
+				m.action.cursor = i
+				m.action.kind = item.action
 			}
 		}
 		return m.startGitActionRun()
@@ -259,21 +259,21 @@ func (m Model) handleCommandPaletteMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd
 	switch key {
 	case "esc":
 		m.state = m.homeState()
-		m.commandInput.Blur()
+		m.palette.input.Blur()
 		return m, nil
 	case "enter":
-		if m.commandList.index >= len(items) {
+		if m.palette.list.index >= len(items) {
 			return m, nil
 		}
 		m.state = m.homeState()
-		m.commandInput.Blur()
-		return m.runCommand(items[m.commandList.index].key)
+		m.palette.input.Blur()
+		return m.runCommand(items[m.palette.list.index].key)
 	}
-	if m.commandList.handleKey(key, len(items), m.commandPaletteVisibleRows()) {
+	if m.palette.list.handleKey(key, len(items), m.commandPaletteVisibleRows()) {
 		return m, nil
 	}
 	var cmd tea.Cmd
-	m.commandInput, cmd = m.commandInput.Update(msg)
+	m.palette.input, cmd = m.palette.input.Update(msg)
 	m.inputChanged()
 	return m, cmd
 }
@@ -286,12 +286,12 @@ func (m Model) handleActionLogsMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch key := msg.String(); key {
 	case "esc":
 		m.state = m.homeState()
-		if m.actionLogsReturnState == StateGitAction {
+		if m.logs.returnState == StateGitAction {
 			m.state = StateGitAction
 		}
-		m.actionLogsInput.Blur()
-		m.actionLogsLive = false
-		m.actionLogsAutoFollow = false
+		m.logs.input.Blur()
+		m.logs.live = false
+		m.logs.follow = false
 		return m, nil
 	case "tab":
 		m.autocompleteLogAuthor()
@@ -301,7 +301,7 @@ func (m Model) handleActionLogsMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	var cmd tea.Cmd
-	m.actionLogsInput, cmd = m.actionLogsInput.Update(msg)
+	m.logs.input, cmd = m.logs.input.Update(msg)
 	m.actionLogsFilterChanged()
 	return m, cmd
 }
@@ -310,38 +310,38 @@ func (m *Model) scrollActionLogs(key string) {
 	visible := m.actionLogsVisibleRows()
 	delta := map[string]int{"up": -1, "down": 1, "pgup": -visible, "pgdown": visible}[key]
 	last := max(0, len(m.filteredActionLogLines())-visible)
-	m.gitActionLogOffset = max(0, min(m.gitActionLogOffset+delta, last))
-	if m.actionLogsLive {
+	m.logs.offset = max(0, min(m.logs.offset+delta, last))
+	if m.logs.live {
 		// Scrolling up stops following; reaching the end resumes it.
-		m.actionLogsAutoFollow = delta > 0 && m.gitActionLogOffset == last
+		m.logs.follow = delta > 0 && m.logs.offset == last
 	}
 }
 
 // autocompleteLogAuthor cycles through the authors that match the filter.
 func (m *Model) autocompleteLogAuthor() {
-	previous := m.actionLogsInput.Value()
-	m.actionLogsInput.SetValue(m.actionLogsLastQuery)
+	previous := m.logs.input.Value()
+	m.logs.input.SetValue(m.logs.typed)
 	candidates := m.actionLogsAutocompleteCandidates()
 	if len(candidates) == 0 {
-		m.actionLogsInput.SetValue(previous)
+		m.logs.input.SetValue(previous)
 		return
 	}
-	query, next := m.actionLogsLastQuery, m.actionLogsAutocomplete%len(candidates)
-	m.actionLogsInput.SetValue(candidates[next])
-	m.actionLogsInput.CursorEnd()
+	query, next := m.logs.typed, m.logs.nextMatch%len(candidates)
+	m.logs.input.SetValue(candidates[next])
+	m.logs.input.CursorEnd()
 	m.actionLogsFilterChanged()
 	// Keep what was typed, so that the next Tab offers the next match for it.
-	m.actionLogsLastQuery, m.actionLogsAutocomplete = query, next+1
+	m.logs.typed, m.logs.nextMatch = query, next+1
 }
 
 func (m *Model) actionLogsFilterChanged() {
-	m.actionLogsAutocomplete = 0
-	m.actionLogsLastQuery = strings.ToLower(strings.TrimSpace(m.actionLogsInput.Value()))
-	if m.actionLogsLive {
-		m.actionLogsAutoFollow = true
+	m.logs.nextMatch = 0
+	m.logs.typed = strings.ToLower(strings.TrimSpace(m.logs.input.Value()))
+	if m.logs.live {
+		m.logs.follow = true
 		m.setActionLogsOffsetToBottom()
 	} else {
-		m.gitActionLogOffset = 0
+		m.logs.offset = 0
 	}
 }
 
@@ -353,7 +353,7 @@ func (m Model) actionLogsVisibleRows() int {
 // lines, so that matches keep their context.
 func (m Model) filteredActionLogLines() []string {
 	lines := m.actionLogSourceLines()
-	query := strings.ToLower(strings.TrimSpace(m.actionLogsInput.Value()))
+	query := strings.ToLower(strings.TrimSpace(m.logs.input.Value()))
 	if query == "" {
 		return lines
 	}
@@ -418,7 +418,7 @@ func filterLogBlock(block []string, query string) []string {
 }
 
 func (m Model) actionLogsAutocompleteCandidates() []string {
-	query := strings.ToLower(strings.TrimSpace(m.actionLogsInput.Value()))
+	query := strings.ToLower(strings.TrimSpace(m.logs.input.Value()))
 	seen := map[string]struct{}{}
 	candidates := make([]string, 0)
 
@@ -448,10 +448,10 @@ func (m Model) actionLogsAutocompleteCandidates() []string {
 }
 
 func (m Model) actionLogSourceLines() []string {
-	if m.actionLogsLive && m.gitActionRunning {
-		return m.gitActionLogLines
+	if m.logs.live && m.action.run.active {
+		return m.action.run.log
 	}
-	return m.lastActionLogLines
+	return m.logs.lines
 }
 
 func (m *Model) setActionLogsOffsetToBottom() {
@@ -461,5 +461,5 @@ func (m *Model) setActionLogsOffsetToBottom() {
 	if len(lines) > visible {
 		maxOffset = len(lines) - visible
 	}
-	m.gitActionLogOffset = maxOffset
+	m.logs.offset = maxOffset
 }
