@@ -62,8 +62,8 @@ func (m Model) handleTerminalMsgs(msg tea.Msg) (Model, tea.Cmd, bool) {
 		m.height = msg.Height
 		return m, nil, true
 	case spinner.TickMsg:
-		liveActionLogs := m.state == StateActionLogs && m.actionLogsLive
-		if m.state != StateLoading && (!m.gitActionRunning || (m.state != StateGitAction && !liveActionLogs)) {
+		liveActionLogs := m.state == StateActionLogs && m.logs.live
+		if m.state != StateLoading && (!m.action.run.active || (m.state != StateGitAction && !liveActionLogs)) {
 			return m, nil, true
 		}
 		var cmd tea.Cmd
@@ -86,20 +86,20 @@ func (m Model) handleTerminalMsgs(msg tea.Msg) (Model, tea.Cmd, bool) {
 func (m *Model) focusedInput() *textinput.Model {
 	switch m.state {
 	case StateSearching:
-		return &m.textInput
+		return &m.search.input
 	case StateBookmarkSearch:
-		return &m.bookmarkInput
+		return &m.bookmarks.input
 	case StateWorkspaceSwitch:
-		return &m.workspaceInput
+		return &m.workspace.input
 	case StateOpenRepo:
-		return &m.openRepoInput
+		return &m.open.input
 	case StateCommandPalette:
-		return &m.commandInput
+		return &m.palette.input
 	case StateActionLogs:
-		return &m.actionLogsInput
+		return &m.logs.input
 	case StateGitAction:
-		if m.gitActionType.NeedsBranch() && !m.gitActionRunning {
-			return &m.gitActionInput
+		if m.action.kind.NeedsBranch() && !m.action.run.active {
+			return &m.action.input
 		}
 	}
 	return nil
@@ -109,19 +109,19 @@ func (m *Model) focusedInput() *textinput.Model {
 func (m *Model) inputChanged() {
 	switch m.state {
 	case StateSearching:
-		m.searchQuery = m.textInput.Value()
+		m.search.query = m.search.input.Value()
 		m.resetPage()
 		m.updateTable()
 	case StateBookmarkSearch:
-		m.bookmarkQuery = m.bookmarkInput.Value()
+		m.bookmarks.query = m.bookmarks.input.Value()
 		m.resetPage()
 		m.updateTable()
 	case StateWorkspaceSwitch:
-		m.workspaceError = ""
+		m.workspace.err = ""
 	case StateOpenRepo:
-		m.openRepoList = listCursor{}
+		m.open.list = listCursor{}
 	case StateCommandPalette:
-		m.commandList = listCursor{}
+		m.palette.list = listCursor{}
 	case StateActionLogs:
 		m.actionLogsFilterChanged()
 	case StateGitAction:
@@ -134,7 +134,7 @@ func (m Model) handleScanMsgs(msg tea.Msg) (Model, tea.Cmd, bool) {
 	if !ok {
 		return m, nil, false
 	}
-	if done.seq != m.scanSeq {
+	if done.seq != m.scan.seq {
 		return m, nil, true
 	}
 	loading := m.state == StateLoading
@@ -150,14 +150,14 @@ func (m Model) handleScanMsgs(msg tea.Msg) (Model, tea.Cmd, bool) {
 
 	if done.fromCache {
 		// Show the last known state at once, then replace it with a fresh scan.
-		m.scanAnnounce = true
+		m.scan.announce = true
 		m.statusMsg = fmt.Sprintf("Loaded %d repos from cache, refreshing...", len(done.repos))
 		return m, m.startScan(false), true
 	}
-	if loading || m.scanAnnounce {
+	if loading || m.scan.announce {
 		m.announceScan()
 	}
-	m.scanAnnounce = false
+	m.scan.announce = false
 	if done.warning != "" {
 		m.statusMsg = "⚠ " + done.warning
 		logNonFatal("scan", done.warning)
@@ -166,18 +166,18 @@ func (m Model) handleScanMsgs(msg tea.Msg) (Model, tea.Cmd, bool) {
 }
 
 func (m *Model) announceScan() {
-	switched := m.switchingWorkspace
-	m.switchingWorkspace = false
+	switched := m.workspace.switching
+	m.workspace.switching = false
 	switch {
-	case len(m.repos) == 0 && m.activeWorkspace != "":
-		m.statusMsg = "No repositories found in " + m.activeWorkspace
+	case len(m.repos) == 0 && m.workspace.active != "":
+		m.statusMsg = "No repositories found in " + m.workspace.active
 	case len(m.repos) == 0:
 		m.statusMsg = "No repositories found. Press w to open another directory, or run 'git-scope init'."
 	case switched:
-		m.statusMsg = fmt.Sprintf("✓ Switched to %s (%d repos)", m.activeWorkspace, len(m.repos))
-		if nudge.ShouldShowNudge() && !m.nudgeShownThisSession {
-			m.showStarNudge = true
-			m.nudgeShownThisSession = true
+		m.statusMsg = fmt.Sprintf("✓ Switched to %s (%d repos)", m.workspace.active, len(m.repos))
+		if nudge.ShouldShowNudge() && !m.nudge.shown {
+			m.nudge.visible = true
+			m.nudge.shown = true
 			nudge.MarkShown()
 		}
 	default:
@@ -202,11 +202,11 @@ func (m Model) handlePanelDataMsgs(msg tea.Msg) (Model, tea.Cmd, bool) {
 		if msg.err != nil {
 			logNonFatal("standup-authors", msg.err.Error())
 		}
-		m.commandStandupAuthors = msg.authors
+		m.palette.authors = msg.authors
 		return m, nil, true
 	case standupReportMsg:
-		m.lastActionSummary = msg.summary
-		m.lastActionLogLines = msg.lines
+		m.logs.summary = msg.summary
+		m.logs.lines = msg.lines
 		m.statusMsg = "✓ " + msg.summary
 		// Don't take over the screen if the user has moved on.
 		if m.state == m.homeState() {
@@ -214,15 +214,15 @@ func (m Model) handlePanelDataMsgs(msg tea.Msg) (Model, tea.Cmd, bool) {
 		}
 		return m, nil, true
 	case commonBranchesLoadedMsg:
-		if msg.action != m.gitActionType || m.state != StateGitAction {
+		if msg.action != m.action.kind || m.state != StateGitAction {
 			return m, nil, true
 		}
-		m.gitActionLoadingBranch = false
+		m.action.loadingBranches = false
 		if msg.err != nil {
-			m.gitActionError = msg.err.Error()
+			m.action.err = msg.err.Error()
 			return m, nil, true
 		}
-		m.gitActionBranchOptions = msg.branches
+		m.action.branches = msg.branches
 		m.refreshBranchMatches()
 		return m, nil, true
 	default:
@@ -276,8 +276,8 @@ var homeCommands = map[string]string{
 
 func (m Model) handleHomeKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-	if m.showStarNudge {
-		m.showStarNudge = false
+	if m.nudge.visible {
+		m.nudge.visible = false
 		if key == "S" {
 			nudge.MarkCompleted()
 			m.statusMsg = "⭐ Opening GitHub..."
@@ -285,7 +285,7 @@ func (m Model) handleHomeKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		nudge.MarkDismissed()
 	}
-	if m.inBookmarks && (key == "esc" || key == "B") {
+	if m.bookmarks.open && (key == "esc" || key == "B") {
 		m.exitBookmarksMode()
 		m.statusMsg = "Back to all repositories"
 		return m, nil
@@ -340,10 +340,10 @@ func (m *Model) setSort(mode SortMode) {
 }
 
 func (m *Model) clearFilters() {
-	m.searchQuery = ""
-	m.textInput.SetValue("")
-	m.bookmarkQuery = ""
-	m.bookmarkInput.SetValue("")
+	m.search.query = ""
+	m.search.input.SetValue("")
+	m.bookmarks.query = ""
+	m.bookmarks.input.SetValue("")
 	m.filterMode = FilterAll
 	m.refreshTable()
 	m.statusMsg = "Filters cleared"
@@ -372,7 +372,7 @@ func (m Model) handleSearchMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
 		// Go back to the search that was active before.
-		input.SetValue(m.previousQuery)
+		input.SetValue(m.search.previous)
 		m.inputChanged()
 		input.Blur()
 		m.state = m.homeState()
@@ -393,48 +393,48 @@ func (m Model) handleSearchMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) enterSearchMode() (tea.Model, tea.Cmd) {
-	m.previousQuery = m.activeSearchQuery()
+	m.search.previous = m.activeSearchQuery()
 	m.state = StateSearching
-	if m.inBookmarks {
+	if m.bookmarks.open {
 		m.state = StateBookmarkSearch
 	}
 	input := m.focusedInput()
-	input.SetValue(m.previousQuery)
+	input.SetValue(m.search.previous)
 	input.CursorEnd()
 	return m, input.Focus()
 }
 
 func (m Model) enterWorkspaceMode() (tea.Model, tea.Cmd) {
 	m.state = StateWorkspaceSwitch
-	m.workspaceInput.SetValue(m.currentWorkspacePath())
-	m.workspaceInput.CursorEnd()
-	m.workspaceError = ""
-	return m, m.workspaceInput.Focus()
+	m.workspace.input.SetValue(m.currentWorkspacePath())
+	m.workspace.input.CursorEnd()
+	m.workspace.err = ""
+	return m, m.workspace.input.Focus()
 }
 
 func (m Model) handleWorkspaceSwitchMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
 		m.state = m.homeState()
-		m.workspaceInput.Blur()
+		m.workspace.input.Blur()
 		return m, nil
 	case "enter":
-		path, err := workspace.NormalizeWorkspacePath(m.workspaceInput.Value())
+		path, err := workspace.NormalizeWorkspacePath(m.workspace.input.Value())
 		if err != nil {
-			m.workspaceError = err.Error()
+			m.workspace.err = err.Error()
 			return m, nil
 		}
-		m.workspaceInput.Blur()
-		m.activeWorkspace = path
-		m.switchingWorkspace = true
+		m.workspace.input.Blur()
+		m.workspace.active = path
+		m.workspace.switching = true
 		return m.rescan()
 	case "tab":
-		m.workspaceInput.SetValue(workspace.CompleteDirectoryPath(m.workspaceInput.Value()))
-		m.workspaceInput.CursorEnd()
+		m.workspace.input.SetValue(workspace.CompleteDirectoryPath(m.workspace.input.Value()))
+		m.workspace.input.CursorEnd()
 		return m, nil
 	}
 	var cmd tea.Cmd
-	m.workspaceInput, cmd = m.workspaceInput.Update(msg)
+	m.workspace.input, cmd = m.workspace.input.Update(msg)
 	m.inputChanged()
 	return m, cmd
 }

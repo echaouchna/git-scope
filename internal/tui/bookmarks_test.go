@@ -17,8 +17,8 @@ func TestBookmarkViewFiltersToBookmarkedRepos(t *testing.T) {
 		{Name: "notes", Path: "/tmp/notes", Status: model.RepoStatus{Branch: "main"}},
 		{Name: "service-api", Path: "/tmp/service-api", Status: model.RepoStatus{Branch: "feature/bookmarks"}},
 	}
-	m.bookmarkedPaths["/tmp/git-scope"] = true
-	m.bookmarkedPaths["/tmp/service-api"] = true
+	m.bookmarks.paths["/tmp/git-scope"] = true
+	m.bookmarks.paths["/tmp/service-api"] = true
 
 	m.enterBookmarksMode()
 
@@ -26,7 +26,7 @@ func TestBookmarkViewFiltersToBookmarkedRepos(t *testing.T) {
 		t.Fatalf("expected 2 bookmarked repos, got %d", len(m.sortedRepos))
 	}
 
-	m.bookmarkQuery = "gs"
+	m.bookmarks.query = "gs"
 	m.updateTable()
 	if len(m.sortedRepos) != 1 {
 		t.Fatalf("expected fuzzy bookmark query to match 1 repo, got %d", len(m.sortedRepos))
@@ -41,7 +41,7 @@ func TestFilteredCommandItemsUsesFuzzyMatch(t *testing.T) {
 
 	cfg := &config.Config{}
 	m := NewModel(cfg)
-	m.commandInput.SetValue("tbr")
+	m.palette.input.SetValue("tbr")
 
 	items := m.filteredCommandItems()
 	if len(items) == 0 {

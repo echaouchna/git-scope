@@ -42,11 +42,11 @@ type standupAuthorsLoadedMsg struct {
 
 // startScan scans the current roots. Results of earlier scans are dropped.
 func (m *Model) startScan(useCache bool) tea.Cmd {
-	m.scanSeq++
-	seq, opts := m.scanSeq, m.scanOptions()
+	m.scan.seq++
+	seq, opts := m.scan.seq, m.scanOptions()
 	// A workspace opened with "w" is temporary, so it doesn't replace the cache.
 	var store *cache.Store
-	if dir, err := paths.CacheDir(); err == nil && m.activeWorkspace == "" {
+	if dir, err := paths.CacheDir(); err == nil && m.workspace.active == "" {
 		store = cache.NewStore(filepath.Join(dir, "repos.json"))
 	}
 	return func() tea.Msg {
@@ -70,8 +70,8 @@ func (m *Model) startScan(useCache bool) tea.Cmd {
 
 func (m Model) scanOptions() scan.Options {
 	opts := m.cfg.ScanOptions()
-	if m.activeWorkspace != "" {
-		opts.Roots = []string{m.activeWorkspace}
+	if m.workspace.active != "" {
+		opts.Roots = []string{m.workspace.active}
 	}
 	return opts
 }

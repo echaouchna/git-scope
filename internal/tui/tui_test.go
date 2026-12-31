@@ -61,7 +61,7 @@ func ready(t *testing.T, width, height int, repos ...model.Repo) Model {
 	t.Helper()
 	m := NewModel(&config.Config{Roots: []string{"/repos"}, Editor: "vi"})
 	m = send(t, m, tea.WindowSizeMsg{Width: width, Height: height})
-	return send(t, m, scanCompleteMsg{seq: m.scanSeq, repos: repos})
+	return send(t, m, scanCompleteMsg{seq: m.scan.seq, repos: repos})
 }
 
 func screen(m Model) string { return ansi.Strip(m.View().Content) }
@@ -190,7 +190,7 @@ func TestBackgroundRefreshKeepsHighlightedRepo(t *testing.T) {
 
 func TestLateResultsAreIgnored(t *testing.T) {
 	m := ready(t, 100, 30, repo("a", model.RepoStatus{}))
-	oldGen, oldSeq := m.watch.gen, m.scanSeq
+	oldGen, oldSeq := m.watch.gen, m.scan.seq
 	m = press(t, m, "r")
 	if m.state != StateLoading {
 		t.Fatal("r should rescan")
@@ -201,7 +201,7 @@ func TestLateResultsAreIgnored(t *testing.T) {
 	if m.state != StateLoading {
 		t.Fatal("a stale scan ended the loading screen")
 	}
-	m = send(t, m, scanCompleteMsg{seq: m.scanSeq, repos: []model.Repo{repo("new", model.RepoStatus{})}})
+	m = send(t, m, scanCompleteMsg{seq: m.scan.seq, repos: []model.Repo{repo("new", model.RepoStatus{})}})
 	if selected(t, m) != "new" {
 		t.Fatalf("highlighted %s", selected(t, m))
 	}
@@ -210,14 +210,14 @@ func TestLateResultsAreIgnored(t *testing.T) {
 func TestCachedReposAreRefreshed(t *testing.T) {
 	m := NewModel(&config.Config{})
 	m = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 30})
-	seq := m.scanSeq
+	seq := m.scan.seq
 	next, cmd := m.Update(scanCompleteMsg{seq: seq, repos: []model.Repo{repo("a", model.RepoStatus{})}, fromCache: true})
 	m = next.(Model)
-	if m.state != StateReady || cmd == nil || m.scanSeq == seq {
+	if m.state != StateReady || cmd == nil || m.scan.seq == seq {
 		t.Fatal("a cached list should show at once and start a fresh scan")
 	}
 	m = press(t, m, "a") // the user is already doing something
-	m = send(t, m, scanCompleteMsg{seq: m.scanSeq, repos: []model.Repo{repo("a", model.RepoStatus{IsDirty: true})}})
+	m = send(t, m, scanCompleteMsg{seq: m.scan.seq, repos: []model.Repo{repo("a", model.RepoStatus{IsDirty: true})}})
 	if m.state != StateGitAction || !m.repos[0].Status.IsDirty {
 		t.Fatalf("state = %v, repos = %+v", m.state, m.repos)
 	}
@@ -227,9 +227,9 @@ func TestRescanStaysInWorkspace(t *testing.T) {
 	dir := testrepo.Dir(t)
 	m := ready(t, 100, 30, repo("a", model.RepoStatus{}))
 	m = press(t, m, "w")
-	m.workspaceInput.SetValue(dir)
+	m.workspace.input.SetValue(dir)
 	m = press(t, m, "enter")
-	m = send(t, m, scanCompleteMsg{seq: m.scanSeq})
+	m = send(t, m, scanCompleteMsg{seq: m.scan.seq})
 	mustContain(t, m, "No repositories found in")
 	m = press(t, m, "r")
 	if roots := m.scanOptions().Roots; len(roots) != 1 || roots[0] != dir {
@@ -254,22 +254,22 @@ func TestAnyBranchNameCanBeTyped(t *testing.T) {
 	m := ready(t, 100, 40, repo("a", model.RepoStatus{}))
 	for _, name := range []string{"develop", "release/1.2-jkl", "q34"} {
 		m = press(t, m, "a", "3", name)
-		if got := m.gitActionInput.Value(); got != name || m.gitActionType != vcs.CreateBranch {
-			t.Fatalf("typed %q, got %q in %s", name, got, m.gitActionType)
+		if got := m.action.input.Value(); got != name || m.action.kind != vcs.CreateBranch {
+			t.Fatalf("typed %q, got %q in %s", name, got, m.action.kind)
 		}
 		mustContain(t, m, "Runs: git switch -c "+name)
 		m = press(t, m, "esc")
 	}
 	m = press(t, m, "ctrl+p", "bookmark")
-	if got := m.commandInput.Value(); got != "bookmark" {
+	if got := m.palette.input.Value(); got != "bookmark" {
 		t.Fatalf("palette got %q", got)
 	}
 	m = press(t, m, "esc", "enter", "jk")
-	if got := m.openRepoInput.Value(); got != "jk" {
+	if got := m.open.input.Value(); got != "jk" {
 		t.Fatalf("open menu got %q", got)
 	}
 	m = send(t, press(t, m, "esc", "a", "2"), tea.PasteMsg{Content: "feature/pasted"})
-	if got := m.gitActionInput.Value(); got != "feature/pasted" {
+	if got := m.action.input.Value(); got != "feature/pasted" {
 		t.Fatalf("paste gave %q", got)
 	}
 }
@@ -280,11 +280,11 @@ func TestSwitchNeedsAnExplicitBranch(t *testing.T) {
 	m = send(t, m, commonBranchesLoadedMsg{action: vcs.Merge, branches: []string{"wrong"}},
 		commonBranchesLoadedMsg{action: vcs.Switch, branches: []string{"alpha", "beta"}})
 	m = press(t, m, "enter")
-	if m.gitActionRunning || m.gitActionError == "" {
+	if m.action.run.active || m.action.err == "" {
 		t.Fatal("enter without a name must not pick a branch")
 	}
 	m = press(t, m, "tab", "tab")
-	if got := m.gitActionInput.Value(); got != "beta" {
+	if got := m.action.input.Value(); got != "beta" {
 		t.Fatalf("tab twice gave %q", got)
 	}
 }
@@ -298,8 +298,8 @@ func TestSearchCancelRestoresPreviousQuery(t *testing.T) {
 	m = press(t, m, "/", "zzz")
 	mustContain(t, m, "No repositories match")
 	m = press(t, m, "esc")
-	if m.searchQuery != "api" || len(m.sortedRepos) != 1 {
-		t.Fatalf("query = %q, %d repos", m.searchQuery, len(m.sortedRepos))
+	if m.search.query != "api" || len(m.sortedRepos) != 1 {
+		t.Fatalf("query = %q, %d repos", m.search.query, len(m.sortedRepos))
 	}
 	if m = press(t, m, "c"); len(m.sortedRepos) != 2 {
 		t.Fatal("c should clear the search")
@@ -310,7 +310,7 @@ func TestModalsReturnToBookmarks(t *testing.T) {
 	cfg := &config.Config{ConfigPath: filepath.Join(t.TempDir(), "config.yml")}
 	m := NewModel(cfg)
 	m = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 30},
-		scanCompleteMsg{seq: m.scanSeq, repos: []model.Repo{repo("a", model.RepoStatus{}), repo("b", model.RepoStatus{})}})
+		scanCompleteMsg{seq: m.scan.seq, repos: []model.Repo{repo("a", model.RepoStatus{}), repo("b", model.RepoStatus{})}})
 	m = press(t, m, "down", "b", "B")
 	for _, key := range []string{"a", "?", "enter", "ctrl+p", "w", "/"} {
 		m = press(t, m, key, "esc")
@@ -391,7 +391,7 @@ func TestEndToEnd(t *testing.T) {
 	d.m = press(t, d.m, "up", "space", "down", "space", "a", "3", "topic")
 	d.send(tea.KeyPressMsg{Code: tea.KeyEnter})
 	d.until("the new branch", func(m Model) bool {
-		return !m.gitActionRunning && m.repos[0].Status.Branch == "topic" && m.repos[1].Status.Branch == "topic"
+		return !m.action.run.active && m.repos[0].Status.Branch == "topic" && m.repos[1].Status.Branch == "topic"
 	})
 	mustContain(t, d.m, "Success: 2   Failed: 0")
 	mustContain(t, press(t, d.m, "ctrl+l"), "[one] OK", "[two] OK")
@@ -435,11 +435,11 @@ func TestEscDuringActionReleasesUIImmediately(t *testing.T) {
 	m := ready(t, 100, 40, repo("a", model.RepoStatus{}))
 	cancelled := false
 	m = press(t, m, "a", "5", "enter")
-	runner := &gitActionRunner{results: make(chan gitActionRepoDoneMsg), cancel: func() { cancelled = true }, id: m.gitActionRunID}
+	runner := &gitActionRunner{results: make(chan gitActionRepoDoneMsg), cancel: func() { cancelled = true }, id: m.action.runID}
 	m = send(t, m, gitActionRunnerStartedMsg{runner: runner})
 	m = press(t, m, "esc")
-	if !cancelled || m.gitActionRunning || !strings.Contains(m.statusMsg, "cancelled") {
-		t.Fatalf("cancelled=%v running=%v status=%q", cancelled, m.gitActionRunning, m.statusMsg)
+	if !cancelled || m.action.run.active || !strings.Contains(m.statusMsg, "cancelled") {
+		t.Fatalf("cancelled=%v running=%v status=%q", cancelled, m.action.run.active, m.statusMsg)
 	}
 	// A runner that starts after its run was cancelled is stopped as well.
 	cancelled = false
@@ -456,7 +456,7 @@ func TestOpenMenuSuitsTheRepo(t *testing.T) {
 	if got := m.filteredOpenRepoOptions()[0].command; !strings.HasPrefix(got, "git status") {
 		t.Fatalf("git alias = %q", got)
 	}
-	m.openRepo.VCS = model.JJ
+	m.open.repo.VCS = model.JJ
 	if got := m.filteredOpenRepoOptions()[0].command; got != "jj status" {
 		t.Fatalf("jj alias = %q", got)
 	}
@@ -494,7 +494,7 @@ func TestLogFilter(t *testing.T) {
 	var authors []string
 	for range 3 {
 		m = press(t, m, "tab")
-		authors = append(authors, m.actionLogsInput.Value())
+		authors = append(authors, m.logs.input.Value())
 	}
 	if got := strings.Join(authors, " "); got != "Ann Abe Ann" {
 		t.Fatalf("tab cycles through %s", got)

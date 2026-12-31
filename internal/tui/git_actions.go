@@ -65,64 +65,52 @@ var gitActionMenu = []struct {
 func (m *Model) enterGitActionMode() {
 	m.resetGitActionRunState()
 	m.state = StateGitAction
-	m.gitActionCursor = 0
-	m.gitActionType = gitActionMenu[0].action
-	m.gitActionLoadingBranch = false
-	m.gitActionInput.SetValue("")
-	m.gitActionInput.Blur()
-	m.gitActionBranchOptions = nil
-	m.gitActionBranchMatches = nil
-	m.gitActionBranchIndex = 0
+	m.action.cursor = 0
+	m.action.kind = gitActionMenu[0].action
+	m.action.loadingBranches = false
+	m.action.input.SetValue("")
+	m.action.input.Blur()
+	m.action.branches = nil
+	m.action.matches = nil
+	m.action.nextMatch = 0
 }
 
 func (m *Model) exitGitActionMode() {
 	m.resetGitActionRunState()
 	m.state = m.homeState()
-	m.gitActionInput.Blur()
+	m.action.input.Blur()
 }
 
 func (m *Model) resetGitActionRunState() {
-	m.gitActionRunning = false
-	m.gitActionRunner = nil
-	m.gitActionCancelPending = false
-	m.gitActionScopeName = ""
-	m.gitActionProgressIdx = 0
-	m.gitActionProgressTotal = 0
-	m.gitActionCurrentRepo = ""
-	m.gitActionStartedAt = time.Time{}
-	m.gitActionLastProgressAt = time.Time{}
-	m.gitActionSuccess = 0
-	m.gitActionFailed = 0
-	m.gitActionFirstError = ""
-	m.gitActionLogLines = nil
-	m.gitActionLogOffset = 0
-	m.gitActionError = ""
+	m.action.run = actionRun{}
+	m.action.err = ""
+	m.logs.offset = 0
 }
 
 func (m *Model) refreshBranchMatches() {
-	m.gitActionBranchMatches = nil
-	m.gitActionBranchIndex = 0
-	query := strings.ToLower(strings.TrimSpace(m.gitActionInput.Value()))
-	for _, branch := range m.gitActionBranchOptions {
+	m.action.matches = nil
+	m.action.nextMatch = 0
+	query := strings.ToLower(strings.TrimSpace(m.action.input.Value()))
+	for _, branch := range m.action.branches {
 		if strings.HasPrefix(strings.ToLower(branch), query) {
-			m.gitActionBranchMatches = append(m.gitActionBranchMatches, branch)
+			m.action.matches = append(m.action.matches, branch)
 		}
 	}
 }
 
 // applyNextBranchAutocomplete cycles through the matches for what was typed.
 func (m *Model) applyNextBranchAutocomplete() {
-	if len(m.gitActionBranchMatches) == 0 {
+	if len(m.action.matches) == 0 {
 		return
 	}
-	m.gitActionInput.SetValue(m.gitActionBranchMatches[m.gitActionBranchIndex])
-	m.gitActionInput.CursorEnd()
-	m.gitActionBranchIndex = (m.gitActionBranchIndex + 1) % len(m.gitActionBranchMatches)
+	m.action.input.SetValue(m.action.matches[m.action.nextMatch])
+	m.action.input.CursorEnd()
+	m.action.nextMatch = (m.action.nextMatch + 1) % len(m.action.matches)
 }
 
 // gitActionPreview lists the distinct commands the action would run.
 func (m Model) gitActionPreview() []string {
-	branch := strings.TrimSpace(m.gitActionInput.Value())
+	branch := strings.TrimSpace(m.action.input.Value())
 	if branch == "" {
 		branch = "<branch>"
 	}
@@ -134,7 +122,7 @@ func (m Model) gitActionPreview() []string {
 			continue
 		}
 		seen[repo.VCS] = true
-		commands, err := vcs.Commands(repo.VCS, m.gitActionType, branch)
+		commands, err := vcs.Commands(repo.VCS, m.action.kind, branch)
 		if err != nil {
 			continue
 		}
@@ -186,10 +174,10 @@ func waitGitActionProgressCmd(runner *gitActionRunner) tea.Cmd {
 }
 
 func (m *Model) cancelGitActionRun() {
-	if m.gitActionRunner != nil && m.gitActionRunner.cancel != nil {
-		m.gitActionRunner.cancel()
+	if m.action.run.runner != nil && m.action.run.runner.cancel != nil {
+		m.action.run.runner.cancel()
 	}
-	m.gitActionCancelPending = m.gitActionRunning
+	m.action.run.cancelled = m.action.run.active
 }
 
 // loadCommonBranchesCmd finds the branches that exist in every repository.
@@ -218,7 +206,7 @@ func loadCommonBranchesCmd(repos []model.Repo, action vcs.Action) tea.Cmd {
 
 func (m Model) handleGitActionMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-	if m.gitActionRunning {
+	if m.action.run.active {
 		return m.handleGitActionRunningKey(key)
 	}
 	switch key {
@@ -226,9 +214,9 @@ func (m Model) handleGitActionMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.exitGitActionMode()
 		return m, nil
 	case "up":
-		return m.selectGitAction(m.gitActionCursor - 1)
+		return m.selectGitAction(m.action.cursor - 1)
 	case "down":
-		return m.selectGitAction(m.gitActionCursor + 1)
+		return m.selectGitAction(m.action.cursor + 1)
 	case "tab":
 		m.applyNextBranchAutocomplete()
 		return m, nil
@@ -240,17 +228,17 @@ func (m Model) handleGitActionMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	// Single characters are shortcuts only while there is no name to type;
 	// otherwise branches like "develop" or "release/1" could not be entered.
-	if m.gitActionType.NeedsBranch() {
+	if m.action.kind.NeedsBranch() {
 		var cmd tea.Cmd
-		m.gitActionInput, cmd = m.gitActionInput.Update(msg)
+		m.action.input, cmd = m.action.input.Update(msg)
 		m.refreshBranchMatches()
 		return m, cmd
 	}
 	switch key {
 	case "k":
-		return m.selectGitAction(m.gitActionCursor - 1)
+		return m.selectGitAction(m.action.cursor - 1)
 	case "j":
-		return m.selectGitAction(m.gitActionCursor + 1)
+		return m.selectGitAction(m.action.cursor + 1)
 	case "l":
 		return m.showGitActionLogs()
 	case "1", "2", "3", "4", "5", "6":
@@ -273,8 +261,8 @@ func (m Model) handleGitActionRunningKey(key string) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) showGitActionLogs() (tea.Model, tea.Cmd) {
-	if len(m.lastActionLogLines) == 0 {
-		m.gitActionError = "no action logs yet"
+	if len(m.logs.lines) == 0 {
+		m.action.err = "no action logs yet"
 		return m, nil
 	}
 	m.enterActionLogsMode()
@@ -285,58 +273,58 @@ func (m Model) selectGitAction(index int) (tea.Model, tea.Cmd) {
 	if index < 0 || index >= len(gitActionMenu) {
 		return m, nil
 	}
-	m.gitActionCursor = index
-	m.gitActionType = gitActionMenu[index].action
-	m.gitActionError = ""
-	m.gitActionLoadingBranch = false
-	m.gitActionBranchOptions = nil
-	m.gitActionBranchMatches = nil
-	m.gitActionInput.SetValue("")
-	if !m.gitActionType.NeedsBranch() {
-		m.gitActionInput.Blur()
+	m.action.cursor = index
+	m.action.kind = gitActionMenu[index].action
+	m.action.err = ""
+	m.action.loadingBranches = false
+	m.action.branches = nil
+	m.action.matches = nil
+	m.action.input.SetValue("")
+	if !m.action.kind.NeedsBranch() {
+		m.action.input.Blur()
 		return m, nil
 	}
-	m.gitActionInput.Focus()
-	if m.gitActionType == vcs.CreateBranch {
+	m.action.input.Focus()
+	if m.action.kind == vcs.CreateBranch {
 		return m, textinput.Blink
 	}
 	repos, _ := m.targetReposForAction()
-	m.gitActionLoadingBranch = true
-	return m, tea.Batch(textinput.Blink, loadCommonBranchesCmd(repos, m.gitActionType))
+	m.action.loadingBranches = true
+	return m, tea.Batch(textinput.Blink, loadCommonBranchesCmd(repos, m.action.kind))
 }
 
 func (m Model) startGitActionRun() (tea.Model, tea.Cmd) {
 	repos, source := m.targetReposForAction()
 	if len(repos) == 0 {
-		m.gitActionError = "no repositories to run against"
+		m.action.err = "no repositories to run against"
 		return m, nil
 	}
-	branch := strings.TrimSpace(m.gitActionInput.Value())
+	branch := strings.TrimSpace(m.action.input.Value())
 	// Validate here so a missing name is one message, not one per repository.
-	if _, err := vcs.Commands(model.Git, m.gitActionType, branch); err != nil {
-		m.gitActionError = err.Error()
+	if _, err := vcs.Commands(model.Git, m.action.kind, branch); err != nil {
+		m.action.err = err.Error()
 		return m, nil
 	}
 
 	m.resetGitActionRunState()
-	m.gitActionRunning = true
-	m.gitActionRunID++
-	m.gitActionScopeName = source
-	m.gitActionProgressTotal = len(repos)
-	m.gitActionStartedAt = time.Now()
-	m.gitActionLastProgressAt = m.gitActionStartedAt
-	m.statusMsg = fmt.Sprintf("Running %s on %d repo(s), %d at a time", m.gitActionType, len(repos), vcs.WorkerCount(len(repos)))
-	return m, tea.Batch(startGitActionCmd(repos, m.gitActionType, branch, m.gitActionRunID), m.spinner.Tick)
+	m.action.run.active = true
+	m.action.runID++
+	m.action.run.scope = source
+	m.action.run.total = len(repos)
+	m.action.run.startedAt = time.Now()
+	m.action.run.progressAt = m.action.run.startedAt
+	m.statusMsg = fmt.Sprintf("Running %s on %d repo(s), %d at a time", m.action.kind, len(repos), vcs.WorkerCount(len(repos)))
+	return m, tea.Batch(startGitActionCmd(repos, m.action.kind, branch, m.action.runID), m.spinner.Tick)
 }
 
 func (m Model) handleGitActionProgressMsgs(msg tea.Msg) (Model, tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case gitActionRunnerStartedMsg:
-		if msg.runner.id != m.gitActionRunID || !m.gitActionRunning {
+		if msg.runner.id != m.action.runID || !m.action.run.active {
 			msg.runner.cancel()
 			return m, waitGitActionProgressCmd(msg.runner), true
 		}
-		m.gitActionRunner = msg.runner
+		m.action.run.runner = msg.runner
 		return m, waitGitActionProgressCmd(msg.runner), true
 	case gitActionRepoProgressMsg:
 		if m.isActiveRunner(msg.runner) {
@@ -360,66 +348,66 @@ func (m Model) handleGitActionProgressMsgs(msg tea.Msg) (Model, tea.Cmd, bool) {
 }
 
 func (m Model) isActiveRunner(runner *gitActionRunner) bool {
-	return m.gitActionRunning && m.gitActionRunner == runner && runner.id == m.gitActionRunID
+	return m.action.run.active && m.action.run.runner == runner && runner.id == m.action.runID
 }
 
 func (m *Model) applyGitActionRepoResult(result gitActionRepoDoneMsg) {
-	m.gitActionLastProgressAt = time.Now()
-	m.gitActionCurrentRepo = result.repoName
+	m.action.run.progressAt = time.Now()
+	m.action.run.repo = result.repoName
 	switch {
 	case result.started:
-		m.gitActionLogLines = append(m.gitActionLogLines, fmt.Sprintf("[%s] RUNNING", result.repoName))
+		m.action.run.log = append(m.action.run.log, fmt.Sprintf("[%s] RUNNING", result.repoName))
 	case result.err != nil:
-		m.gitActionProgressIdx++
-		m.gitActionFailed++
-		if m.gitActionFirstError == "" {
-			m.gitActionFirstError = fmt.Sprintf("%s: %v", result.repoName, result.err)
+		m.action.run.done++
+		m.action.run.failed++
+		if m.action.run.firstError == "" {
+			m.action.run.firstError = fmt.Sprintf("%s: %v", result.repoName, result.err)
 		}
-		m.gitActionLogLines = append(m.gitActionLogLines,
+		m.action.run.log = append(m.action.run.log,
 			fmt.Sprintf("[%s] ERROR", result.repoName), "  "+result.err.Error())
 	default:
-		m.gitActionProgressIdx++
-		m.gitActionSuccess++
-		m.gitActionLogLines = append(m.gitActionLogLines, fmt.Sprintf("[%s] OK", result.repoName))
+		m.action.run.done++
+		m.action.run.succeeded++
+		m.action.run.log = append(m.action.run.log, fmt.Sprintf("[%s] OK", result.repoName))
 	}
 	for line := range strings.SplitSeq(result.output, "\n") {
 		if line = strings.TrimSpace(line); line != "" {
-			m.gitActionLogLines = append(m.gitActionLogLines, "  "+line)
+			m.action.run.log = append(m.action.run.log, "  "+line)
 		}
 	}
 	m.statusMsg = m.gitActionProgressText()
-	if m.state == StateActionLogs && m.actionLogsLive && m.actionLogsAutoFollow {
+	if m.state == StateActionLogs && m.logs.live && m.logs.follow {
 		m.setActionLogsOffsetToBottom()
 	}
 }
 
 func (m Model) gitActionProgressText() string {
 	return fmt.Sprintf("Running %s: %d/%d done, %d ok, %d failed (current: %s)",
-		m.gitActionType, m.gitActionProgressIdx, m.gitActionProgressTotal,
-		m.gitActionSuccess, m.gitActionFailed, m.gitActionCurrentRepo)
+		m.action.kind, m.action.run.done, m.action.run.total,
+		m.action.run.succeeded, m.action.run.failed, m.action.run.repo)
 }
 
 func (m *Model) handleGitActionHeartbeat(now time.Time) {
 	m.statusMsg = fmt.Sprintf("%s, elapsed: %s, idle: %s", m.gitActionProgressText(),
-		now.Sub(m.gitActionStartedAt).Round(time.Second),
-		now.Sub(m.gitActionLastProgressAt).Round(time.Second))
+		now.Sub(m.action.run.startedAt).Round(time.Second),
+		now.Sub(m.action.run.progressAt).Round(time.Second))
 }
 
 func (m *Model) finishGitActionRun() {
-	summary := fmt.Sprintf("%d ok, %d failed [%s]", m.gitActionSuccess, m.gitActionFailed, m.gitActionScopeName)
+	summary := fmt.Sprintf("%d ok, %d failed [%s]", m.action.run.succeeded, m.action.run.failed, m.action.run.scope)
 	switch {
-	case m.gitActionCancelPending:
-		m.statusMsg = fmt.Sprintf("⚠ %s cancelled: %s", m.gitActionType, summary)
-	case m.gitActionFailed > 0:
-		m.statusMsg = fmt.Sprintf("⚠ %s finished: %s — %s", m.gitActionType, summary, m.gitActionFirstError)
+	case m.action.run.cancelled:
+		m.statusMsg = fmt.Sprintf("⚠ %s cancelled: %s", m.action.kind, summary)
+	case m.action.run.failed > 0:
+		m.statusMsg = fmt.Sprintf("⚠ %s finished: %s — %s", m.action.kind, summary, m.action.run.firstError)
 	default:
-		m.statusMsg = fmt.Sprintf("✓ %s completed on %d repo(s) [%s]", m.gitActionType, m.gitActionSuccess, m.gitActionScopeName)
+		m.statusMsg = fmt.Sprintf("✓ %s completed on %d repo(s) [%s]", m.action.kind, m.action.run.succeeded, m.action.run.scope)
 	}
-	m.gitActionRunning = false
-	m.gitActionRunner = nil
-	m.gitActionCancelPending = false
-	m.lastActionSummary = m.statusMsg
-	m.lastActionLogLines = append([]string{}, m.gitActionLogLines...)
-	m.actionLogsLive = false
-	m.actionLogsAutoFollow = false
+	m.action.run.active = false
+	m.action.run.runner = nil
+	m.action.run.cancelled = false
+	m.logs.summary = m.statusMsg
+	m.logs.lines = append([]string{}, m.action.run.log...)
+	m.logs.live = false
+	m.logs.follow = false
 }

@@ -74,15 +74,15 @@ func (m Model) openRepoOptions() []openRepoOption {
 		opts = append(opts, openRepoOption{
 			label:  "Editor",
 			helper: m.cfg.Editor,
-			argv:   append(editor, m.openRepo.Path),
+			argv:   append(editor, m.open.repo.Path),
 		})
 	}
-	_, hasGit := vcs.GitDir(m.openRepo.Path)
+	_, hasGit := vcs.GitDir(m.open.repo.Path)
 	for _, tool := range openRepoTools {
-		if (tool.kind == gitTool && !hasGit) || (tool.kind == jjTool && m.openRepo.VCS != model.JJ) {
+		if (tool.kind == gitTool && !hasGit) || (tool.kind == jjTool && m.open.repo.VCS != model.JJ) {
 			continue
 		}
-		if m.openRepoInstalled[tool.argv[0]] {
+		if m.open.installed[tool.argv[0]] {
 			opts = append(opts, openRepoOption{label: tool.label, argv: tool.argv})
 		}
 	}
@@ -90,7 +90,7 @@ func (m Model) openRepoOptions() []openRepoOption {
 }
 
 func (m Model) filteredOpenRepoOptions() []openRepoOption {
-	query := strings.ToLower(strings.TrimSpace(m.openRepoInput.Value()))
+	query := strings.ToLower(strings.TrimSpace(m.open.input.Value()))
 	if command, ok := strings.CutPrefix(query, openRepoCmdPrefix); ok {
 		return m.openRepoCommandOptions(strings.TrimSpace(command))
 	}
@@ -105,12 +105,12 @@ func (m Model) filteredOpenRepoOptions() []openRepoOption {
 
 func (m Model) openRepoCommandOptions(query string) []openRepoOption {
 	var options []openRepoOption
-	for _, alias := range openRepoAliases(m.openRepo.VCS) {
+	for _, alias := range openRepoAliases(m.open.repo.VCS) {
 		if strings.Contains(alias.label, query) {
 			options = append(options, alias)
 		}
 	}
-	for _, bin := range m.openRepoBinaries {
+	for _, bin := range m.open.binaries {
 		if strings.Contains(strings.ToLower(bin), query) {
 			options = append(options, openRepoOption{label: ":" + bin, helper: "run binary from PATH", argv: []string{bin}})
 		}
@@ -124,23 +124,23 @@ func (m Model) openRepoVisibleRows() int {
 
 func (m *Model) enterOpenRepoMode(repo model.Repo) {
 	m.state = StateOpenRepo
-	m.openRepo = repo
-	if m.openRepoInstalled == nil {
-		m.openRepoBinaries = listAvailableBinaries()
-		m.openRepoInstalled = map[string]bool{}
+	m.open.repo = repo
+	if m.open.installed == nil {
+		m.open.binaries = listAvailableBinaries()
+		m.open.installed = map[string]bool{}
 		for _, tool := range openRepoTools {
 			_, err := exec.LookPath(tool.argv[0])
-			m.openRepoInstalled[tool.argv[0]] = err == nil
+			m.open.installed[tool.argv[0]] = err == nil
 		}
 	}
-	m.openRepoList = listCursor{}
-	m.openRepoInput.SetValue("")
-	m.openRepoInput.Focus()
+	m.open.list = listCursor{}
+	m.open.input.SetValue("")
+	m.open.input.Focus()
 }
 
 func (m *Model) exitOpenRepoMode() {
 	m.state = m.homeState()
-	m.openRepoInput.Blur()
+	m.open.input.Blur()
 }
 
 func (m Model) handleOpenRepoMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -153,20 +153,20 @@ func (m Model) handleOpenRepoMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		return m.handleOpenRepoEnter(opts)
 	}
-	if m.openRepoList.handleKey(key, len(opts), m.openRepoVisibleRows()) {
+	if m.open.list.handleKey(key, len(opts), m.openRepoVisibleRows()) {
 		return m, nil
 	}
 	var cmd tea.Cmd
-	m.openRepoInput, cmd = m.openRepoInput.Update(msg)
-	m.openRepoList = listCursor{}
+	m.open.input, cmd = m.open.input.Update(msg)
+	m.open.list = listCursor{}
 	return m, cmd
 }
 
 func (m Model) handleOpenRepoEnter(opts []openRepoOption) (tea.Model, tea.Cmd) {
-	if m.openRepoList.index < len(opts) {
-		return m.runOpenRepoOption(opts[m.openRepoList.index])
+	if m.open.list.index < len(opts) {
+		return m.runOpenRepoOption(opts[m.open.list.index])
 	}
-	command, ok := strings.CutPrefix(strings.TrimSpace(m.openRepoInput.Value()), openRepoCmdPrefix)
+	command, ok := strings.CutPrefix(strings.TrimSpace(m.open.input.Value()), openRepoCmdPrefix)
 	if command = strings.TrimSpace(command); !ok || command == "" {
 		m.statusMsg = "No matching options. Use ':<command>' to run a shell command."
 		return m, nil
@@ -190,8 +190,8 @@ func (m Model) runOpenRepoOption(opt openRepoOption) (tea.Model, tea.Cmd) {
 		m.statusMsg = fmt.Sprintf("❌ %s not found in PATH", cmd.Args[0])
 		return m, nil
 	}
-	m.statusMsg = fmt.Sprintf("Opening %s with %s...", m.openRepo.Name, opt.label)
-	cmd.Dir = m.openRepo.Path
+	m.statusMsg = fmt.Sprintf("Opening %s with %s...", m.open.repo.Name, opt.label)
+	cmd.Dir = m.open.repo.Path
 	return m, tea.ExecProcess(cmd, func(err error) tea.Msg { return editorClosedMsg{err: err} })
 }
 
