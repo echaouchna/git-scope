@@ -38,7 +38,7 @@ func TestParseGitStatus(t *testing.T) {
 		"",
 	}, "\n"))
 	want := model.RepoStatus{
-		Branch: "feature/x", Upstream: "origin/feature/x", Ahead: 3, Behind: 7, Stashes: 2,
+		Commit: "abc", Branch: "feature/x", Upstream: "origin/feature/x", Ahead: 3, Behind: 7, Stashes: 2,
 		Staged: 2, Unstaged: 2, Conflicts: 1, Untracked: 1, IsDirty: true,
 	}
 	if got != want {

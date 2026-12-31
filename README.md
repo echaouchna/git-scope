@@ -121,7 +121,7 @@ All of them except `fetch` list what will run and ask first. Options:
   * **📦 Batch Actions** — Run actions on selected repos; if none are selected, runs on the highlighted repo.
   * **🌿 Common Branch Suggestions** — For `switch` (and merge suggestions), branch autocomplete only suggests branches common across targets.
   * **📜 Action Logs On Demand** — Logs are available through the `l` shortcut from the dashboard or Git Actions modal.
-  * **👀 Background File Watcher** — Only the repos that changed are refreshed. Very large workspaces fall back to polling.
+  * **👀 Background File Watcher** — Only the repos that changed are refreshed, usually within 100 ms. On macOS, repos with too many files to watch are polled instead.
   * **⚡ Blazing Fast** — The last known state shows at once while a fresh scan runs in the background.
   * **📊 Dashboard Stats** — See branch, commits to push (`↑`) and pull (`↓`), changed files, stashes and the age of the last commit.
   * **🔗 Symlink Support** — Symlinked directories resolve transparently (great for Codespaces/devcontainers).

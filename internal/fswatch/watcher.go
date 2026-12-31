@@ -5,15 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/echaouchna/git-scope/internal/dirwalk"
 	"github.com/echaouchna/git-scope/internal/ignore"
 	"github.com/echaouchna/git-scope/internal/model"
 	"github.com/echaouchna/git-scope/internal/vcs"
@@ -21,7 +24,7 @@ import (
 )
 
 // debounce groups bursts of events, such as a checkout, into one report.
-const debounce = 200 * time.Millisecond
+const debounce = 50 * time.Millisecond
 
 // kqueueBudget limits open files on macOS and the BSDs, where watching a
 // directory keeps every file in it open.
@@ -54,6 +57,8 @@ type RepoWatcher struct {
 	cost    map[string]int      // watched directory -> files it keeps open
 	used    int                 // sum of cost
 	changed map[string]bool
+	repos   map[string]bool // paths of all repositories
+	partly  map[string]bool // repositories with directories that are not watched
 }
 
 // NewRepoWatcher starts watching the given repositories.
@@ -82,16 +87,16 @@ func newRepoWatcher(repos []model.Repo, opts Options, budget int) (*RepoWatcher,
 		owners:  map[string][]string{},
 		cost:    map[string]int{},
 		changed: map[string]bool{},
+		repos:   map[string]bool{},
+		partly:  map[string]bool{},
+	}
+	for _, repo := range repos {
+		rw.repos[repo.Path] = true
 	}
 
-	// Deepest first, so a nested repository owns its own directories.
-	sorted := append([]model.Repo{}, repos...)
-	sort.SliceStable(sorted, func(i, j int) bool { return len(sorted[i].Path) > len(sorted[j].Path) })
-	for _, repo := range sorted {
-		if err := rw.addRepo(repo); err != nil {
-			_ = rw.Close()
-			return nil, err
-		}
+	if err := rw.addAll(repos); err != nil {
+		_ = rw.Close()
+		return nil, err
 	}
 	go rw.loop()
 	return rw, nil
@@ -206,7 +211,7 @@ func (rw *RepoWatcher) handle(event fsnotify.Event) bool {
 	if event.Op&fsnotify.Create != 0 && len(owners) > 0 {
 		if info, err := os.Lstat(event.Name); err == nil && info.IsDir() {
 			for _, owner := range owners {
-				if err := rw.addTree(event.Name, owner); err != nil {
+				if err := rw.tolerate(owner, rw.addTree(rw.list(event.Name, owner))); err != nil {
 					rw.fail(err)
 				}
 			}
@@ -234,59 +239,118 @@ func (rw *RepoWatcher) dropLocked(path string) {
 	delete(rw.owners, path)
 }
 
-func (rw *RepoWatcher) addRepo(repo model.Repo) error {
+// Unwatched returns the repositories that are too large to watch completely.
+// Commits and branch changes in them are usually still reported, but edits
+// need polling.
+func (rw *RepoWatcher) Unwatched() []string {
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	return slices.Sorted(maps.Keys(rw.partly))
+}
+
+// dir is a directory to watch and the files that watching it keeps open.
+type dir struct {
+	path string
+	cost int
+}
+
+type tree struct {
+	repo string
+	dirs []dir
+	cost int
+}
+
+// addAll watches the metadata of every repository, then as many working trees
+// as fit in the budget, smallest first.
+func (rw *RepoWatcher) addAll(repos []model.Repo) error {
+	for _, repo := range repos {
+		if err := rw.tolerate(repo.Path, rw.addMetadata(repo)); err != nil {
+			return err
+		}
+	}
+	trees := make([]tree, len(repos))
+	var wg sync.WaitGroup
+	for i, repo := range repos {
+		wg.Go(func() { trees[i] = rw.list(repo.Path, repo.Path) })
+	}
+	wg.Wait()
+	sort.SliceStable(trees, func(i, j int) bool { return trees[i].cost < trees[j].cost })
+	for _, t := range trees {
+		if err := rw.tolerate(t.repo, rw.addTree(t)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// tolerate turns running out of watches into a repository that needs polling.
+// Running out of file descriptors stays an error, since git needs them too.
+func (rw *RepoWatcher) tolerate(repo string, err error) error {
+	if !errors.Is(err, ErrTooManyFiles) && !errors.Is(err, syscall.ENOSPC) {
+		return err
+	}
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	rw.partly[repo] = true
+	return nil
+}
+
+func (rw *RepoWatcher) addMetadata(repo model.Repo) error {
 	if gitDir, ok := vcs.GitDir(repo.Path); ok {
 		// Watch HEAD, the index and refs, but not the object store.
 		common := vcs.GitCommonDir(gitDir)
-		if err := errors.Join(rw.addDir(gitDir, repo.Path), rw.addDir(common, repo.Path)); err != nil {
+		if err := errors.Join(rw.addDir(gitDir, repo.Path, 0), rw.addDir(common, repo.Path, 0)); err != nil {
 			return err
 		}
 		for _, refs := range []string{"heads", "remotes"} {
-			if err := rw.addTree(filepath.Join(common, "refs", refs), repo.Path); err != nil {
+			if err := rw.addTree(rw.list(filepath.Join(common, "refs", refs), repo.Path)); err != nil {
 				return err
 			}
 		}
 	}
 	if repo.VCS == model.JJ {
 		if repoDir, ok := vcs.JJRepoDir(repo.Path); ok {
-			if err := rw.addDir(filepath.Join(repoDir, "op_heads", "heads"), repo.Path); err != nil {
-				return err
-			}
+			return rw.addDir(filepath.Join(repoDir, "op_heads", "heads"), repo.Path, 0)
 		}
 	}
-	return rw.addTree(repo.Path, repo.Path)
+	return nil
 }
 
-func (rw *RepoWatcher) addTree(root, repo string) error {
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || !d.IsDir() {
-			return nil
-		}
-		if name := d.Name(); name == ".git" || name == ".jj" {
-			return filepath.SkipDir
-		}
-		if path != repo {
-			// A nested repository reports its own changes.
-			if rw.ownedByOther(path, repo) || rw.ignored(path) {
-				return filepath.SkipDir
-			}
-		}
-		return rw.addDir(path, repo)
+// list finds the directories to watch below root on behalf of repo.
+func (rw *RepoWatcher) list(root, repo string) tree {
+	t := tree{repo: repo}
+	if root != repo && rw.skip(root) {
+		return t
+	}
+	var mu sync.Mutex
+	dirwalk.Walk(root, rw.skip, func(d dirwalk.Dir) {
+		mu.Lock()
+		defer mu.Unlock()
+		t.dirs = append(t.dirs, dir{d.Path, d.Entries + 1})
+		t.cost += d.Entries + 1
 	})
+	return t
 }
 
-func (rw *RepoWatcher) ownedByOther(path, repo string) bool {
-	if !strings.HasPrefix(path, repo+string(filepath.Separator)) {
-		return false // shared metadata outside the working tree
-	}
+func (rw *RepoWatcher) skip(path string) bool {
+	// A nested repository reports its own changes.
+	return filepath.Base(path) == ".git" || filepath.Base(path) == ".jj" || rw.repos[path] || rw.ignored(path)
+}
+
+// addTree watches all of a tree, or nothing if it doesn't fit in the budget.
+func (rw *RepoWatcher) addTree(t tree) error {
 	rw.mu.Lock()
-	defer rw.mu.Unlock()
-	for _, owner := range rw.owners[path] {
-		if owner == path {
-			return true
+	over := rw.budget > 0 && rw.used+t.cost > rw.budget
+	rw.mu.Unlock()
+	if over {
+		return fmt.Errorf("%w (limit %d)", ErrTooManyFiles, rw.budget)
+	}
+	for _, d := range t.dirs {
+		if err := rw.addDir(d.path, t.repo, d.cost); err != nil {
+			return err
 		}
 	}
-	return false
+	return nil
 }
 
 func (rw *RepoWatcher) ignored(path string) bool {
@@ -304,33 +368,35 @@ func (rw *RepoWatcher) ignored(path string) bool {
 	return rw.matcher.Match(filepath.Base(path))
 }
 
-func (rw *RepoWatcher) addDir(path, repo string) error {
+// addDir watches one directory. A cost of 0 means that it isn't known yet.
+func (rw *RepoWatcher) addDir(path, repo string, cost int) error {
+	if cost == 0 && rw.budget > 0 {
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			return nil //nolint:nilerr // vanished or unreadable
+		}
+		cost = len(entries) + 1
+	}
 	rw.mu.Lock()
 	owners, known := rw.owners[path]
-	for _, owner := range owners {
-		if owner == repo {
-			rw.mu.Unlock()
-			return nil
-		}
+	switch {
+	case slices.Contains(owners, repo):
+		rw.mu.Unlock()
+		return nil
+	case !known && rw.budget > 0 && rw.used+cost > rw.budget:
+		rw.mu.Unlock()
+		return fmt.Errorf("%w (limit %d)", ErrTooManyFiles, rw.budget)
 	}
 	rw.owners[path] = append(owners, repo)
+	if !known {
+		rw.cost[path] = cost
+		rw.used += cost
+	}
 	rw.mu.Unlock()
 	if known {
 		return nil
 	}
 
-	if rw.budget > 0 {
-		if entries, err := os.ReadDir(path); err == nil {
-			rw.mu.Lock()
-			rw.cost[path] = len(entries) + 1
-			rw.used += rw.cost[path]
-			over := rw.used > rw.budget
-			rw.mu.Unlock()
-			if over {
-				return fmt.Errorf("%w (limit %d)", ErrTooManyFiles, rw.budget)
-			}
-		}
-	}
 	if err := rw.watcher.Add(path); err != nil {
 		rw.mu.Lock()
 		rw.dropLocked(path)

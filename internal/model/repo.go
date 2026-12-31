@@ -28,6 +28,7 @@ type RepoStatus struct {
 	Stashes   int `json:"stashes"`
 	// Operation is an unfinished operation such as "rebase" or "merge".
 	Operation  string    `json:"operation,omitempty"`
+	Commit     string    `json:"commit,omitempty"` // checked-out git commit
 	LastCommit time.Time `json:"last_commit"`
 	IsDirty    bool      `json:"is_dirty"`
 	ScanError  string    `json:"scan_error,omitempty"`

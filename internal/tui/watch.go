@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -11,10 +12,10 @@ import (
 )
 
 const (
-	minPollInterval = 5 * time.Second
+	minPollInterval = 2 * time.Second
 	// jj repositories are polled every nth tick only: each look at one with
 	// uncommitted changes leaves a small object behind until `jj util gc`.
-	jjPollEvery = 6
+	jjPollEvery = 15
 )
 
 // watchState tracks background status updates. Messages carry the generation
@@ -202,8 +203,9 @@ func (m Model) handleWatchMsgs(msg tea.Msg) (Model, tea.Cmd, bool) {
 		return m, nil, true
 	case tea.FocusMsg:
 		m.watch.blurred = false
-		if m.watch.polling {
-			return m, m.refresh(), true
+		// Polling paused while the terminal was in the background.
+		if paths := m.unwatchedPaths(); m.watch.polling && len(paths) > 0 {
+			return m, m.refresh(paths...), true
 		}
 		return m, nil, true
 	default:
@@ -222,7 +224,7 @@ func (m Model) handleWatchStarted(msg watchStartedMsg) (Model, tea.Cmd, bool) {
 		return m.handleWatchError(msg.err)
 	}
 	m.watch.watcher = msg.watcher
-	return m, waitWatchCmd(msg.gen, msg.watcher), true
+	return m, tea.Batch(waitWatchCmd(msg.gen, msg.watcher), m.pollUnwatched()), true
 }
 
 func (m Model) handleWatchEvent(msg watchEventMsg) (Model, tea.Cmd, bool) {
@@ -232,7 +234,7 @@ func (m Model) handleWatchEvent(msg watchEventMsg) (Model, tea.Cmd, bool) {
 	if msg.err != nil {
 		return m.handleWatchError(msg.err)
 	}
-	wait := waitWatchCmd(msg.gen, m.watch.watcher)
+	wait := tea.Batch(waitWatchCmd(msg.gen, m.watch.watcher), m.pollUnwatched())
 	if len(msg.paths) == 0 {
 		return m, wait, true
 	}
@@ -259,15 +261,38 @@ func (m Model) handleWatchError(err error) (Model, tea.Cmd, bool) {
 	return m, nil, true
 }
 
-// pollPaths lists the repositories due on this tick.
-func (m Model) pollPaths() []string {
-	var paths []string
-	for _, repo := range m.repos {
-		if repo.VCS != model.JJ || m.watch.ticks%jjPollEvery == 0 {
-			paths = append(paths, repo.Path)
-		}
+// pollUnwatched starts polling if some repositories are too large to watch.
+func (m *Model) pollUnwatched() tea.Cmd {
+	if m.watch.polling || len(m.watch.watcher.Unwatched()) == 0 {
+		return nil
+	}
+	m.watch.polling = true
+	return m.pollTickCmd()
+}
+
+// unwatchedPaths lists the repositories that only polling keeps up to date.
+func (m Model) unwatchedPaths() []string {
+	if m.watch.watcher != nil {
+		return m.watch.watcher.Unwatched()
+	}
+	paths := make([]string, len(m.repos))
+	for i, repo := range m.repos {
+		paths[i] = repo.Path
 	}
 	return paths
+}
+
+// pollPaths lists the repositories due on this tick.
+func (m Model) pollPaths() []string {
+	unwatched := m.unwatchedPaths()
+	if m.watch.ticks%jjPollEvery == 0 {
+		return unwatched
+	}
+	jj := map[string]bool{}
+	for _, repo := range m.repos {
+		jj[repo.Path] = repo.VCS == model.JJ
+	}
+	return slices.DeleteFunc(unwatched, func(path string) bool { return jj[path] })
 }
 
 func cloneRepos(repos []model.Repo) []model.Repo {
