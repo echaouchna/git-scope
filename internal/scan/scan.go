@@ -66,10 +66,8 @@ func Repos(opts Options) []model.Repo {
 			})
 		})
 	}
-	wg.Go(func() {
-		walks.Wait()
-		_ = dirwalk.Save(roots...) // it only makes the next scan faster
-	})
+	walks.Wait()
+	wg.Go(func() { _ = dirwalk.Save(roots...) }) // it only makes the next scan faster
 	wg.Wait()
 	sort.Slice(repos, func(i, j int) bool { return repos[i].Path < repos[j].Path })
 	return repos
