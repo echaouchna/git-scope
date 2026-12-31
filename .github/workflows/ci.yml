@@ -10,7 +10,11 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
 
     steps:
       - name: Checkout
@@ -19,8 +23,25 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24.x"
+          go-version: "1.27.x"
           cache: true
+
+      # Without jj, its tests would be skipped.
+      - name: Install jj
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JJ_VERSION: v0.48.0
+        run: |
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) target=x86_64-unknown-linux-musl ;;
+            macOS-ARM64) target=aarch64-apple-darwin ;;
+            *) echo "unsupported runner $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/jj"
+          gh release download "$JJ_VERSION" --repo jj-vcs/jj --pattern "jj-$JJ_VERSION-$target.tar.gz" --output - \
+            | tar -xz -C "$RUNNER_TEMP/jj"
+          echo "$RUNNER_TEMP/jj" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/jj/jj" --version
 
       - name: Verify formatting
         run: |
@@ -30,15 +51,55 @@ jobs:
             exit 1
           fi
 
-      - name: Build
-        run: go build ./...
-
       - name: Test
-        run: go test ./...
+        run: go test -race ./...
+
+  windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+
+      - name: Build and vet
+        run: |
+          go build ./...
+          go vet ./...
+
+      - name: Test platform-independent packages
+        run: go test ./internal/ignore ./internal/model ./internal/config ./internal/cache
+
+  lint:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+
+      - name: Lint
+        uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.16.0
+          args: --enable gocritic
+
+      - name: Cyclomatic complexity
+        run: golangci-lint run -c .golangci-gocyclo.yml ./...
 
   snapshot-homebrew:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: test
+    needs: [test, windows, lint]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -52,7 +113,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24.x"
+          go-version: "1.27.x"
           cache: true
 
       - name: Read unreleased version from CHANGELOG.md

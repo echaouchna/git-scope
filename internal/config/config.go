@@ -1,11 +1,13 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/echaouchna/git-scope/internal/scan"
 	"gopkg.in/yaml.v3"
 )
 
@@ -41,6 +43,9 @@ ignore:
 # Options: code, idea, nvim, vim, etc.
 editor: code
 
+# List git submodules as separate repositories (default: false)
+# includeSubmodules: true
+
 # Pinned repos shown in the bookmarks screen.
 # bookmarks:
 #   - ~/code/git-scope
@@ -48,12 +53,17 @@ editor: code
 
 // Config holds the application configuration
 type Config struct {
-	Roots      []string `yaml:"roots"`
-	Ignore     []string `yaml:"ignore"`
-	Editor     string   `yaml:"editor"`
-	PageSize   int      `yaml:"pageSize,omitempty"`
-	Bookmarks  []string `yaml:"bookmarks,omitempty"`
-	ConfigPath string   `yaml:"-"`
+	Roots             []string `yaml:"roots"`
+	Ignore            []string `yaml:"ignore"`
+	Editor            string   `yaml:"editor"`
+	IncludeSubmodules bool     `yaml:"includeSubmodules,omitempty"`
+	Bookmarks         []string `yaml:"bookmarks,omitempty"`
+	ConfigPath        string   `yaml:"-"`
+}
+
+// ScanOptions returns the settings that decide which repositories are found.
+func (c *Config) ScanOptions() scan.Options {
+	return scan.Options{Roots: c.Roots, Ignore: c.Ignore, IncludeSubmodules: c.IncludeSubmodules}
 }
 
 // defaultConfig returns sensible defaults
@@ -78,24 +88,15 @@ func defaultConfig() *Config {
 			"vendor",
 			".terraform",
 		},
-		Editor:   "code",
-		PageSize: 15,
+		Editor: "code",
 	}
 }
 
-// Load reads configuration from a YAML file
-// Returns default config if file doesn't exist
+// Load reads configuration from a YAML file. It returns the defaults if the
+// file doesn't exist, and never creates it; see EnsureConfigFile.
 func Load(path string) (*Config, error) {
-	if _, err := EnsureConfigFile(path); err != nil {
-		return nil, err
-	}
-
 	data, err := os.ReadFile(path)
-	if err != nil {
-		// If file does not exist, return defaults (no error)
-		if os.IsNotExist(err) {
-			return defaultConfig(), nil
-		}
+	if err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
 
@@ -111,11 +112,6 @@ func Load(path string) (*Config, error) {
 	}
 	for i, bookmark := range cfg.Bookmarks {
 		cfg.Bookmarks[i] = expandPath(bookmark)
-	}
-
-	// Ensure pageSize has a sensible value
-	if cfg.PageSize <= 0 {
-		cfg.PageSize = 15
 	}
 
 	return cfg, nil
@@ -142,13 +138,13 @@ func EnsureConfigFile(path string) (created bool, err error) {
 
 // expandPath expands ~ to user home directory and resolves relative paths
 func expandPath(path string) string {
-	// Handle ~ prefix
-	if strings.HasPrefix(path, "~/") {
+	path = os.ExpandEnv(path)
+	if path == "~" || strings.HasPrefix(path, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return path
 		}
-		path = filepath.Join(home, path[2:])
+		path = filepath.Join(home, strings.TrimPrefix(path, "~"))
 	}
 
 	// Handle "." or relative paths - convert to absolute
@@ -216,31 +212,62 @@ func CreateConfig(path string, roots []string, editor string) error {
 	return nil
 }
 
-// Save writes the current config back to disk.
-func (c *Config) Save() error {
-	if c == nil {
-		return fmt.Errorf("config is nil")
-	}
+// SaveBookmarks stores the bookmarks in the config file. Everything else in
+// the file, comments included, stays as the user wrote it.
+func (c *Config) SaveBookmarks(paths []string) error {
 	if c.ConfigPath == "" {
 		return fmt.Errorf("config path is empty")
 	}
-
-	dir := filepath.Dir(c.ConfigPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("create config dir: %w", err)
+	if _, err := EnsureConfigFile(c.ConfigPath); err != nil {
+		return err
 	}
-
-	clone := *c
-	clone.ConfigPath = ""
-
-	data, err := yaml.Marshal(&clone)
+	data, err := os.ReadFile(c.ConfigPath)
 	if err != nil {
+		return fmt.Errorf("read config: %w", err)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return fmt.Errorf("parse config: %w", err)
+	}
+	if len(doc.Content) == 0 {
+		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode}}}
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return fmt.Errorf("parse config: expected key/value settings")
+	}
+	setBookmarks(root, paths)
+
+	var out bytes.Buffer
+	enc := yaml.NewEncoder(&out)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}
-
-	content := "# git-scope configuration\n# Edit this file to customize scanning behavior\n\n" + string(data)
-	if err := os.WriteFile(c.ConfigPath, []byte(content), 0644); err != nil {
+	if err := os.WriteFile(c.ConfigPath, out.Bytes(), 0o644); err != nil {
 		return fmt.Errorf("write config: %w", err)
 	}
+	c.Bookmarks = paths
 	return nil
+}
+
+func setBookmarks(root *yaml.Node, paths []string) {
+	value := &yaml.Node{Kind: yaml.SequenceNode}
+	for _, path := range paths {
+		value.Content = append(value.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: path})
+	}
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value != "bookmarks" {
+			continue
+		}
+		if len(paths) == 0 {
+			root.Content = append(root.Content[:i], root.Content[i+2:]...)
+		} else {
+			root.Content[i+1] = value
+		}
+		return
+	}
+	if len(paths) > 0 {
+		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "bookmarks"}, value)
+	}
 }

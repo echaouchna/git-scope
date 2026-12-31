@@ -10,7 +10,7 @@ import (
 func TestBookmarkViewFiltersToBookmarkedRepos(t *testing.T) {
 	t.Parallel()
 
-	cfg := &config.Config{PageSize: 10}
+	cfg := &config.Config{}
 	m := NewModel(cfg)
 	m.repos = []model.Repo{
 		{Name: "git-scope", Path: "/tmp/git-scope", Status: model.RepoStatus{Branch: "main"}},
@@ -39,7 +39,7 @@ func TestBookmarkViewFiltersToBookmarkedRepos(t *testing.T) {
 func TestFilteredCommandItemsUsesFuzzyMatch(t *testing.T) {
 	t.Parallel()
 
-	cfg := &config.Config{PageSize: 10}
+	cfg := &config.Config{}
 	m := NewModel(cfg)
 	m.commandInput.SetValue("tbr")
 

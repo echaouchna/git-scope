@@ -4,15 +4,65 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/echaouchna/git-scope/internal/app"
+	"github.com/echaouchna/git-scope/internal/model"
 	"github.com/echaouchna/git-scope/internal/workspace"
 )
 
 // View renders the TUI
-func (m Model) View() string {
-	content := m.renderContent()
-	return appStyle.Render(content)
+func (m Model) View() tea.View {
+	v := tea.NewView(appStyle.Render(m.renderContent()))
+	v.AltScreen = true
+	v.ReportFocus = true
+	v.WindowTitle = "git-scope"
+	return v
+}
+
+// modalStyle is the box around modals, narrowed to fit the terminal.
+func (m Model) modalStyle(width int) lipgloss.Style {
+	if m.width > 0 {
+		width = max(24, min(width, m.width-appPaddingX))
+	}
+	return lipgloss.NewStyle().
+		BorderStyle(lipgloss.RoundedBorder()).
+		BorderForeground(primaryColor).
+		Padding(m.modalPadding(), 2).
+		Width(width)
+}
+
+// compact reports whether the terminal is too short for roomy modals.
+func (m Model) compact() bool {
+	return m.height > 0 && m.height < 36
+}
+
+func (m Model) modalPadding() int {
+	if m.compact() {
+		return 0
+	}
+	return 1
+}
+
+// renderModal draws a modal with its key hints. Short terminals get neither
+// the logo nor blank lines.
+func (m Model) renderModal(width int, lines []string) string {
+	if !m.compact() {
+		box := m.modalStyle(width).Render(strings.Join(lines, "\n"))
+		return compactLogo() + "\n\n" + box + "\n\n" + m.renderHelp()
+	}
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if line != "" {
+			kept = append(kept, line)
+		}
+	}
+	return m.modalStyle(width).Render(strings.Join(kept, "\n")) + "\n" + m.renderHelp()
+}
+
+// modalTextWidth is the space for text inside modalStyle(width).
+func (m Model) modalTextWidth(width int) int {
+	return m.modalStyle(width).GetWidth() - 6
 }
 
 func (m Model) renderContent() string {
@@ -21,12 +71,8 @@ func (m Model) renderContent() string {
 	switch m.state {
 	case StateLoading:
 		b.WriteString(m.renderLoading())
-	case StateError:
-		b.WriteString(m.renderError())
-	case StateReady, StateSearching:
-		b.WriteString(m.renderDashboard())
-	case StateBookmarks, StateBookmarkSearch:
-		b.WriteString(m.renderBookmarksScreen())
+	case StateReady, StateSearching, StateBookmarks, StateBookmarkSearch:
+		b.WriteString(m.dashboardHeader() + "\n" + m.table.View() + "\n" + m.dashboardFooter())
 	case StateWorkspaceSwitch:
 		b.WriteString(m.renderWorkspaceModal())
 	case StateGitAction:
@@ -54,7 +100,7 @@ func (m Model) renderLoading() string {
 	b.WriteString(loadingStyle.Render("Scanning repositories..."))
 	b.WriteString("\n\n")
 
-	b.WriteString(subtitleStyle.Render("Searching for git repos in:"))
+	b.WriteString(subtitleStyle.Render("Searching for git and jj repos in:"))
 	b.WriteString("\n")
 
 	// Show workspace path if switching, otherwise show config roots
@@ -76,129 +122,77 @@ func (m Model) renderLoading() string {
 	return b.String()
 }
 
-func (m Model) renderError() string {
-	var b strings.Builder
-
-	b.WriteString(compactLogo())
-	b.WriteString("  ")
-	b.WriteString(errorTitleStyle.Render("✗ Error"))
-	b.WriteString("\n\n")
-
-	errContent := ""
-	if m.err != nil {
-		errContent = m.err.Error()
-	} else {
-		errContent = "Unknown error occurred"
+// dashboardHeader is everything above the table.
+func (m Model) dashboardHeader() string {
+	title := lipgloss.NewStyle().Bold(true).Foreground(primaryDim).Render("git-scope") +
+		lipgloss.NewStyle().Foreground(lipgloss.Color("#6B7280")).Render(" v"+app.Version)
+	if m.inBookmarks {
+		title += "  " + lipgloss.NewStyle().Foreground(accentColor).Bold(true).Render("Bookmarks")
 	}
-	b.WriteString(errorBoxStyle.Render(errContent))
-	b.WriteString("\n\n")
-
-	// Actionable suggestions
-	b.WriteString(subtitleStyle.Render("💡 Suggestions:"))
-	b.WriteString("\n")
-	b.WriteString(pathBulletStyle.Render("  → "))
-	b.WriteString(pathStyle.Render("Check your config at ~/.config/git-scope/config.yml"))
-	b.WriteString("\n")
-	b.WriteString(pathBulletStyle.Render("  → "))
-	b.WriteString(pathStyle.Render("Run 'git-scope init' to reconfigure"))
-	b.WriteString("\n")
-	b.WriteString(pathBulletStyle.Render("  → "))
-	b.WriteString(pathStyle.Render("Make sure git is installed and in PATH"))
-	b.WriteString("\n\n")
-
-	b.WriteString(helpItem("r", "retry"))
-	b.WriteString("  •  ")
-	b.WriteString(helpItem("q", "quit"))
-
-	return b.String()
+	lines := []string{title, "", m.renderStats()}
+	switch {
+	case m.inBookmarks:
+		lines = append(lines, m.renderBookmarkSearchSection())
+	case m.state == StateSearching:
+		lines = append(lines, m.renderSearchBar())
+	case m.searchQuery != "":
+		lines = append(lines, m.renderSearchBadge())
+	}
+	return m.clip(append(lines, ""))
 }
 
-func (m Model) renderDashboard() string {
-	var b strings.Builder
-
-	// Header with logo on its own line
-	logo := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#A78BFA")).Render("git-scope")
-	version := lipgloss.NewStyle().Foreground(lipgloss.Color("#6B7280")).Render(" v" + app.Version)
-	b.WriteString(logo + version)
-	b.WriteString("\n\n")
-
-	// Stats bar (always show first for consistent layout)
-	b.WriteString(m.renderStats())
-	b.WriteString("\n")
-
-	// Search bar (show when searching or has active search)
-	if m.state == StateSearching {
-		b.WriteString(m.renderSearchBar())
-		b.WriteString("\n")
-	} else if m.searchQuery != "" {
-		// Show search badge only if searchQuery is actually set
-		b.WriteString(m.renderSearchBadge())
-		b.WriteString("\n")
+// dashboardFooter is everything below the table.
+func (m Model) dashboardFooter() string {
+	var lines []string
+	if repo := m.GetSelectedRepo(); repo != nil {
+		lines = append(lines, m.renderSelectedRepoPathBar(), m.renderRepoDetails(*repo))
+	} else if m.state != StateLoading && len(m.repos) > 0 {
+		lines = append(lines, hintStyle.Render("No repositories match. Press c to clear the search and filters."))
 	}
-
-	b.WriteString("\n")
-
-	// Main content area
-	b.WriteString(m.table.View())
-	b.WriteString("\n")
-	if pathBar := m.renderSelectedRepoPathBar(); pathBar != "" {
-		b.WriteString(pathBar)
-		b.WriteString("\n")
-	}
-
-	// Status message if any
 	if m.statusMsg != "" {
-		b.WriteString(statusStyle.Render("→ " + m.statusMsg))
-		b.WriteString("\n")
+		lines = append(lines, statusStyle.Render(truncateString("→ "+m.statusMsg, m.contentWidth())))
 	}
-
-	// Star nudge (if active)
 	if m.showStarNudge {
-		b.WriteString(m.renderStarNudge())
-		b.WriteString("\n")
+		lines = append(lines, m.renderStarNudge())
 	}
-
-	// Legend
-	b.WriteString(m.renderLegend())
-	b.WriteString("\n")
-
-	// Help footer
-	b.WriteString(m.renderHelp())
-
-	return b.String()
+	return m.clip(append(lines, m.renderLegend(), m.renderHelp()))
 }
 
-func (m Model) renderBookmarksScreen() string {
-	var b strings.Builder
+// clip joins blocks and cuts off whatever is wider than the terminal.
+func (m Model) clip(blocks []string) string {
+	return lipgloss.NewStyle().MaxWidth(m.contentWidth()).Render(strings.Join(blocks, "\n"))
+}
 
-	logo := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#A78BFA")).Render("git-scope")
-	version := lipgloss.NewStyle().Foreground(lipgloss.Color("#6B7280")).Render(" v" + app.Version)
-	title := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#F59E0B")).
-		Bold(true).
-		Render("Bookmarks")
-	b.WriteString(logo + version + "  " + title)
-	b.WriteString("\n\n")
-
-	b.WriteString(m.renderStats())
-	b.WriteString("\n")
-	b.WriteString(m.renderBookmarkSearchSection())
-	b.WriteString("\n\n")
-	b.WriteString(m.table.View())
-	b.WriteString("\n")
-	if pathBar := m.renderSelectedRepoPathBar(); pathBar != "" {
-		b.WriteString(pathBar)
-		b.WriteString("\n")
+func (m Model) contentWidth() int {
+	if m.width <= 0 {
+		return 80
 	}
-	if m.statusMsg != "" {
-		b.WriteString(statusStyle.Render("→ " + m.statusMsg))
-		b.WriteString("\n")
-	}
-	b.WriteString(m.renderLegend())
-	b.WriteString("\n")
-	b.WriteString(m.renderHelp())
+	return max(20, m.width-appPaddingX)
+}
 
-	return b.String()
+// renderRepoDetails describes what the table has no room for.
+func (m Model) renderRepoDetails(repo model.Repo) string {
+	s := repo.Status
+	if s.ScanError != "" {
+		return lipgloss.NewStyle().Foreground(errorColor).Render(truncateString("✗ "+s.ScanError, m.contentWidth()))
+	}
+	parts := []string{string(repo.VCS)}
+	add := func(ok bool, format string, args ...any) {
+		if ok {
+			parts = append(parts, fmt.Sprintf(format, args...))
+		}
+	}
+	add(repo.Worktree, "linked worktree")
+	add(s.ChangeID != "" && s.ChangeID != s.Branch, "change %s", s.ChangeID)
+	add(s.Upstream != "", "tracks %s", s.Upstream)
+	add(repo.VCS == model.Git && s.Upstream == "", "no upstream")
+	add(s.Ahead > 0, "%d to push", s.Ahead)
+	add(s.Behind > 0, "%d to pull", s.Behind)
+	add(s.Operation == "divergent", "divergent change")
+	add(s.Operation != "" && s.Operation != "divergent", "%s in progress", s.Operation)
+	add(s.Conflicts > 0, "%d conflicted", s.Conflicts)
+	add(s.Stashes > 0, "%d stashed", s.Stashes)
+	return legendStyle.Render(truncateString(strings.Join(parts, " · "), m.contentWidth()))
 }
 
 func (m Model) renderSearchBar() string {
@@ -310,13 +304,18 @@ func truncatePathFromStart(s string, maxLen int) string {
 func (m Model) renderStats() string {
 	total := len(m.repos)
 	shown := len(m.sortedRepos)
-	dirty := 0
-	clean := 0
+	broken, dirty, clean, unpushed := 0, 0, 0, 0
 	for _, r := range m.repos {
-		if r.Status.IsDirty {
+		switch severity := r.Status.Severity(); {
+		case severity >= model.SeverityConflict:
+			broken++
+		case severity == model.SeverityDirty:
 			dirty++
-		} else {
+		default:
 			clean++
+		}
+		if r.Status.Ahead > 0 {
+			unpushed++
 		}
 	}
 
@@ -329,11 +328,17 @@ func (m Model) renderStats() string {
 		stats = append(stats, statsBadgeStyle.Render(fmt.Sprintf("📁 %d/%d repos", shown, total)))
 	}
 
+	if broken > 0 {
+		stats = append(stats, brokenBadgeStyle.Render(fmt.Sprintf("! %d blocked", broken)))
+	}
 	if dirty > 0 {
 		stats = append(stats, dirtyBadgeStyle.Render(fmt.Sprintf("● %d dirty", dirty)))
 	}
 	if clean > 0 {
 		stats = append(stats, cleanBadgeStyle.Render(fmt.Sprintf("○ %d clean", clean)))
+	}
+	if unpushed > 0 {
+		stats = append(stats, unpushedBadgeStyle.Render(fmt.Sprintf("↑ %d unpushed", unpushed)))
 	}
 	if selected := m.selectedReposCount(); selected > 0 {
 		selectedBadge := lipgloss.NewStyle().
@@ -392,11 +397,9 @@ func (m Model) renderStats() string {
 
 // renderLegend renders a compact single-line legend (Tuimorphic style)
 func (m Model) renderLegend() string {
-	dirty := dirtyDotStyle.Render("●") + legendStyle.Render(" dirty")
-	clean := cleanDotStyle.Render("○") + legendStyle.Render(" clean")
-	editor := legendStyle.Render(fmt.Sprintf("  Editor: %s", m.cfg.Editor))
-
-	return legendStyle.Render(dirty + "  " + clean + editor)
+	return lipgloss.NewStyle().Foreground(errorColor).Render("!") + legendStyle.Render(" conflict  ") +
+		dirtyDotStyle.Render("●") + legendStyle.Render(" dirty  ") +
+		cleanDotStyle.Render("○") + legendStyle.Render(" clean  ↑ to push  ↓ to pull")
 }
 
 // renderHelp renders a Tuimorphic keybindings bar with box-drawing separators
@@ -440,7 +443,7 @@ func (m Model) renderHelp() string {
 			keyBinding("↑↓", "action"),
 			keyBinding("tab", "autocomplete"),
 			keyBinding("enter", "run"),
-			keyBinding("l", "logs"),
+			keyBinding("ctrl+l", "logs"),
 			keyBinding("esc", "cancel"),
 		}
 	case StateShortcuts:
@@ -488,23 +491,12 @@ func (m Model) renderHelp() string {
 		}
 	}
 
-	return keyBindingsBarStyle.Render(strings.Join(items, sep))
+	return keyBindingsBarStyle.Width(m.contentWidth()).Render(strings.Join(items, sep))
 }
 
 func (m Model) renderGitActionModal() string {
-	var b strings.Builder
-
-	b.WriteString(compactLogo())
-	b.WriteString("\n\n")
-
-	modalStyle := lipgloss.NewStyle().
-		BorderStyle(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#7C3AED")).
-		Padding(1, 2).
-		Width(78)
-
 	content := []string{
-		lipgloss.NewStyle().Foreground(lipgloss.Color("#A78BFA")).Bold(true).Render("⚙ Git Actions"),
+		lipgloss.NewStyle().Foreground(lipgloss.Color("#A78BFA")).Bold(true).Render("⚙ Actions"),
 		"",
 		"Targets: " + m.gitActionTargetLine(),
 		"",
@@ -512,6 +504,9 @@ func (m Model) renderGitActionModal() string {
 		strings.Join(m.gitActionActionLines(), "\n"),
 	}
 	content = m.appendGitActionBranchSection(content)
+	if preview := m.gitActionPreview(); len(preview) > 0 && !m.gitActionRunning {
+		content = append(content, "", hintStyle.Render("Runs: "+strings.Join(preview, "\n      ")))
+	}
 
 	finished := m.gitActionFinished()
 	content = m.appendGitActionProgressSection(content, finished)
@@ -520,11 +515,7 @@ func (m Model) renderGitActionModal() string {
 		content = append(content, "", lipgloss.NewStyle().Foreground(lipgloss.Color("#EF4444")).Render("❌ "+m.gitActionError))
 	}
 	content = append(content, "", lipgloss.NewStyle().Foreground(mutedColor).Render(m.gitActionFooterHint(finished)))
-	b.WriteString(modalStyle.Render(strings.Join(content, "\n")))
-
-	b.WriteString("\n\n")
-	b.WriteString(m.renderHelp())
-	return b.String()
+	return m.renderModal(80, content)
 }
 
 func (m Model) gitActionTargetLine() string {
@@ -542,7 +533,7 @@ func (m Model) gitActionTargetLine() string {
 }
 
 func (m Model) gitActionActionLines() []string {
-	actions := m.gitActionMenuLabels()
+	actions := gitActionMenu
 	lines := make([]string, 0, len(actions))
 	idleStyle := lipgloss.NewStyle()
 	selectedStyle := lipgloss.NewStyle().
@@ -554,8 +545,8 @@ func (m Model) gitActionActionLines() []string {
 			Foreground(lipgloss.Color("#8B82B8")).
 			Bold(true)
 	}
-	for i, label := range actions {
-		line := fmt.Sprintf("[%d] %s", i+1, label)
+	for i, item := range actions {
+		line := fmt.Sprintf("[%d] %s", i+1, item.label)
 		prefix := "  "
 		if i == m.gitActionCursor {
 			prefix = "➤ "
@@ -569,7 +560,7 @@ func (m Model) gitActionActionLines() []string {
 }
 
 func (m Model) appendGitActionBranchSection(content []string) []string {
-	if !m.gitActionNeedsBranch() {
+	if !m.gitActionType.NeedsBranch() {
 		return content
 	}
 	content = append(content, "", "Branch: "+m.gitActionInput.View())
@@ -628,39 +619,15 @@ func (m Model) gitActionSummaryStyle(finished bool) lipgloss.Style {
 
 func (m Model) gitActionFooterHint(finished bool) string {
 	if finished {
-		return "Completed. Enter run again, 1-4/↑↓ choose action, Esc return, l view logs"
+		return "Completed. Enter run again, ↑/↓ choose action, Esc return, Ctrl+L view logs"
 	}
-	return "↑/↓ action, type branch, Tab autocomplete, Enter run, Esc cancel"
+	return "↑/↓ action, Tab autocomplete branch, Enter run, Esc cancel"
 }
 
 func (m Model) renderOpenRepoModal() string {
-	var b strings.Builder
-	b.WriteString(compactLogo())
-	b.WriteString("\n\n")
-
-	modalStyle := lipgloss.NewStyle().
-		BorderStyle(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#7C3AED")).
-		Padding(1, 2).
-		Width(70)
-
 	options := m.filteredOpenRepoOptions()
 	visibleRows := m.openRepoVisibleRows()
-	start := m.openRepoOffset
-	if start < 0 {
-		start = 0
-	}
-	end := start + visibleRows
-	if end > len(options) {
-		end = len(options)
-	}
-	if start > end {
-		start = 0
-		end = len(options)
-		if end > visibleRows {
-			end = visibleRows
-		}
-	}
+	start, end := m.openRepoList.window(len(options), visibleRows)
 
 	listLines := make([]string, 0, end-start)
 	for i := start; i < end; i++ {
@@ -669,7 +636,7 @@ func (m Model) renderOpenRepoModal() string {
 			line += lipgloss.NewStyle().Foreground(mutedColor).Render("  - " + options[i].helper)
 		}
 		prefix := "  "
-		if i == m.openRepoChoice {
+		if i == m.openRepoList.index {
 			prefix = "➤ "
 			line = lipgloss.NewStyle().Foreground(lipgloss.Color("#A78BFA")).Bold(true).Render(line)
 		}
@@ -682,58 +649,28 @@ func (m Model) renderOpenRepoModal() string {
 	content := []string{
 		lipgloss.NewStyle().Foreground(lipgloss.Color("#A78BFA")).Bold(true).Render("Open Project"),
 		"",
-		"Repository: " + m.openRepoName,
-		"Path: " + m.openRepoPath,
+		"Repository: " + m.openRepo.Name + hintStyle.Render(" ("+string(m.openRepo.VCS)+")"),
+		"Path: " + truncatePathFromStart(m.openRepo.Path, m.modalTextWidth(72)-6),
 		"",
 		"Open: " + m.openRepoInput.View(),
 		"",
 		strings.Join(listLines, "\n"),
 		"",
 		lipgloss.NewStyle().Foreground(mutedColor).Render("Use ':<command>' (example: ':fish'). Aliases are suggested with short helpers."),
-		lipgloss.NewStyle().Foreground(mutedColor).Render(fmt.Sprintf("Item %d/%d • Enter confirm • Esc cancel", m.openRepoChoice+1, maxInt(1, len(options)))),
+		lipgloss.NewStyle().Foreground(mutedColor).Render(fmt.Sprintf("Item %d/%d • Enter confirm • Esc cancel", m.openRepoList.index+1, max(1, len(options)))),
 	}
-	b.WriteString(modalStyle.Render(strings.Join(content, "\n")))
-
-	b.WriteString("\n\n")
-	b.WriteString(m.renderHelp())
-	return b.String()
+	return m.renderModal(72, content)
 }
 
 func (m Model) renderShortcutsModal() string {
-	var b strings.Builder
-	b.WriteString(compactLogo())
-	b.WriteString("\n\n")
-
-	modalStyle := lipgloss.NewStyle().
-		BorderStyle(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#7C3AED")).
-		Padding(1, 2).
-		Width(76)
-
 	items := m.shortcutsEntries()
-	visibleRows := 10
-	if m.height > 0 {
-		if v := m.height - 16; v > 4 {
-			visibleRows = v
-		}
-	}
-	start := m.shortcutsOffset
-	if start < 0 {
-		start = 0
-	}
-	end := start + visibleRows
-	if end > len(items) {
-		end = len(items)
-	}
-	if start > end {
-		start = 0
-	}
+	start, end := m.shortcutsList.window(len(items), m.shortcutsVisibleRows())
 
 	listLines := make([]string, 0, end-start)
 	for i := start; i < end; i++ {
 		line := items[i]
 		prefix := "  "
-		if i == m.shortcutsCursor {
+		if i == m.shortcutsList.index {
 			prefix = "➤ "
 			line = lipgloss.NewStyle().Foreground(lipgloss.Color("#A78BFA")).Bold(true).Render(line)
 		}
@@ -745,50 +682,16 @@ func (m Model) renderShortcutsModal() string {
 		"",
 		strings.Join(listLines, "\n"),
 		"",
-		lipgloss.NewStyle().Foreground(mutedColor).Render(fmt.Sprintf("Item %d/%d • ↑/↓ scroll • Esc/? close", m.shortcutsCursor+1, len(items))),
+		lipgloss.NewStyle().Foreground(mutedColor).Render(fmt.Sprintf("Item %d/%d • ↑/↓ scroll • Esc/? close", m.shortcutsList.index+1, len(items))),
 	}
 
-	b.WriteString(modalStyle.Render(strings.Join(lines, "\n")))
-	b.WriteString("\n\n")
-	b.WriteString(m.renderHelp())
-	return b.String()
+	return m.renderModal(78, lines)
 }
 
 func (m Model) renderCommandPaletteModal() string {
-	var b strings.Builder
-	b.WriteString(compactLogo())
-	b.WriteString("\n\n")
-
-	modalWidth := 76
-	if m.width > 0 {
-		if w := m.width - 6; w > 44 {
-			modalWidth = w
-		}
-	}
-
-	modalStyle := lipgloss.NewStyle().
-		BorderStyle(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#7C3AED")).
-		Padding(1, 2).
-		Width(modalWidth)
-
+	modalWidth := max(78, m.width-appPaddingX)
 	items := m.filteredCommandItems()
-	visibleRows := m.commandPaletteVisibleRows()
-	start := m.commandOffset
-	if start < 0 {
-		start = 0
-	}
-	end := start + visibleRows
-	if end > len(items) {
-		end = len(items)
-	}
-	if start > end {
-		start = 0
-		end = len(items)
-		if end > visibleRows {
-			end = visibleRows
-		}
-	}
+	start, end := m.commandList.window(len(items), m.commandPaletteVisibleRows())
 	lines := []string{
 		lipgloss.NewStyle().Foreground(lipgloss.Color("#A78BFA")).Bold(true).Render("Command Palette"),
 		"",
@@ -802,35 +705,22 @@ func (m Model) renderCommandPaletteModal() string {
 		for i := start; i < end; i++ {
 			line := items[i].label
 			prefix := "  "
-			if i == m.commandCursor {
+			if i == m.commandList.index {
 				prefix = "➤ "
 				line = lipgloss.NewStyle().Foreground(lipgloss.Color("#A78BFA")).Bold(true).Render(line)
 			}
 			lines = append(lines, prefix+line)
 		}
-		lines = append(lines, "", lipgloss.NewStyle().Foreground(mutedColor).Render(fmt.Sprintf("Item %d/%d • ↑/↓ scroll • PgUp/PgDn page", m.commandCursor+1, len(items))))
+		lines = append(lines, "", lipgloss.NewStyle().Foreground(mutedColor).Render(fmt.Sprintf("Item %d/%d • ↑/↓ scroll • PgUp/PgDn page", m.commandList.index+1, len(items))))
 	}
 
 	lines = append(lines, "", lipgloss.NewStyle().Foreground(mutedColor).Render("Type to search, Enter run, Esc cancel"))
-	b.WriteString(modalStyle.Render(strings.Join(lines, "\n")))
-	b.WriteString("\n\n")
-	b.WriteString(m.renderHelp())
-	return b.String()
+	return m.renderModal(modalWidth, lines)
 }
 
 func (m Model) renderActionLogsModal() string {
-	var b strings.Builder
-	b.WriteString(compactLogo())
-	b.WriteString("\n\n")
-
-	const modalWidth = 90
-	const logLineWidth = 82
-
-	modalStyle := lipgloss.NewStyle().
-		BorderStyle(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#7C3AED")).
-		Padding(1, 2).
-		Width(modalWidth)
+	modalWidth := max(92, m.width-appPaddingX)
+	logLineWidth := m.modalTextWidth(modalWidth)
 
 	visible := m.actionLogsVisibleRows()
 	filteredLines := m.filteredActionLogLines()
@@ -885,10 +775,7 @@ func (m Model) renderActionLogsModal() string {
 		}
 	}
 	lines = append(lines, "", lipgloss.NewStyle().Foreground(mutedColor).Render("↑/↓ scroll, PgUp/PgDn page, type filter"+autohint+followHint+", Esc close"))
-	b.WriteString(modalStyle.Render(strings.Join(lines, "\n")))
-	b.WriteString("\n\n")
-	b.WriteString(m.renderHelp())
-	return b.String()
+	return m.renderModal(modalWidth, lines)
 }
 
 func (m Model) actionLogsTitle() string {
@@ -939,19 +826,6 @@ func keyBinding(key, action string) string {
 
 // renderWorkspaceModal renders the workspace switch modal
 func (m Model) renderWorkspaceModal() string {
-	var b strings.Builder
-
-	// Header with logo
-	b.WriteString(compactLogo())
-	b.WriteString("\n\n")
-
-	// Modal box
-	modalStyle := lipgloss.NewStyle().
-		BorderStyle(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#7C3AED")).
-		Padding(1, 2).
-		Width(50)
-
 	// Modal title
 	title := lipgloss.NewStyle().
 		Foreground(lipgloss.Color("#A78BFA")).
@@ -990,13 +864,7 @@ func (m Model) renderWorkspaceModal() string {
 		Render("\n\nTab = complete   Enter = scan   Esc = cancel")
 
 	modalContent := title + "\n\n" + label + m.workspaceInput.View() + autocompleteLine + errorLine + footer
-	b.WriteString(modalStyle.Render(modalContent))
-
-	// Help bar
-	b.WriteString("\n\n")
-	b.WriteString(m.renderHelp())
-
-	return b.String()
+	return m.renderModal(52, strings.Split(modalContent, "\n"))
 }
 
 // renderStarNudge renders the subtle star nudge message in the footer

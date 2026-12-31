@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 )
 
 // Tuimorphic Color Palette - Inspired by modern TUI designs
@@ -72,6 +72,18 @@ var (
 			Padding(0, 1).
 			Bold(true)
 
+	brokenBadgeStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#FFFFFF")).
+				Background(errorColor).
+				Padding(0, 1).
+				Bold(true)
+
+	unpushedBadgeStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#000000")).
+				Background(lipgloss.Color("#22D3EE")).
+				Padding(0, 1).
+				Bold(true)
+
 	// Keybindings bar styles (Tuimorphic - always visible at bottom)
 	keyBindingsBarStyle = lipgloss.NewStyle().
 				Foreground(textSecondary).
@@ -97,23 +109,9 @@ var (
 			Foreground(primaryColor).
 			Bold(true)
 
-	helpDescStyle = lipgloss.NewStyle().
-			Foreground(mutedColor)
-
 	// Status message
 	statusStyle = lipgloss.NewStyle().
 			Foreground(accentColor).
-			MarginTop(1)
-
-	// Error styling
-	errorTitleStyle = lipgloss.NewStyle().
-			Foreground(errorColor).
-			Bold(true)
-
-	errorBoxStyle = lipgloss.NewStyle().
-			BorderStyle(lipgloss.RoundedBorder()).
-			BorderForeground(errorColor).
-			Padding(1, 2).
 			MarginTop(1)
 
 	// Loading styling
@@ -141,11 +139,6 @@ var (
 	legendStyle = lipgloss.NewStyle().
 			Foreground(textTertiary)
 )
-
-// Help item creates a styled help key-description pair
-func helpItem(key, desc string) string {
-	return helpKeyStyle.Render(key) + helpDescStyle.Render(" "+desc)
-}
 
 // Simpler logo for compact mode
 func compactLogo() string {
