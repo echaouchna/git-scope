@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - Unreleased
+
+### Fixed
+- In terminals 30 rows high, the last 4 repositories of each page were not shown.
+
 ## [1.4.0] - 2026-12-31
 
 ### Added

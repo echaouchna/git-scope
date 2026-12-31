@@ -500,3 +500,20 @@ func TestLogFilter(t *testing.T) {
 		t.Fatalf("tab cycles through %s", got)
 	}
 }
+
+func TestTableFillsTheTerminal(t *testing.T) {
+	var repos []model.Repo
+	for i := range 87 {
+		repos = append(repos, repo(fmt.Sprintf("r%02d", i), model.RepoStatus{Branch: "main"}))
+	}
+	for height := 24; height <= 70; height++ {
+		m := ready(t, 200, height, repos...)
+		view := m.View().Content
+		if lines := lipgloss.Height(view); lines != height {
+			t.Errorf("height %d: the view has %d lines", height, lines)
+		}
+		if rows := strings.Count(view, "Clean "); rows != m.pageSize {
+			t.Errorf("height %d: %d rows shown on a page of %d", height, rows, m.pageSize)
+		}
+	}
+}
