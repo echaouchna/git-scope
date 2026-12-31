@@ -13,6 +13,7 @@ import (
 	"github.com/echaouchna/git-scope/internal/paths"
 	"github.com/echaouchna/git-scope/internal/scan"
 	"github.com/echaouchna/git-scope/internal/standup"
+	"github.com/echaouchna/git-scope/internal/vcs"
 )
 
 // Run starts the dashboard.
@@ -51,6 +52,9 @@ func (m *Model) startScan(useCache bool) tea.Cmd {
 	return func() tea.Msg {
 		if useCache && store != nil {
 			if repos, err := store.Load(opts); err == nil && len(repos) > 0 {
+				for _, repo := range repos {
+					vcs.RememberCommitTime(repo.Status.Commit, repo.Status.LastCommit)
+				}
 				return scanCompleteMsg{seq: seq, repos: repos, fromCache: true}
 			}
 		}

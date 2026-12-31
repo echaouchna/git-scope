@@ -18,11 +18,7 @@ func gitStatus(dir string) (model.RepoStatus, error) {
 	}
 	status := parseGitStatus(out)
 	status.Operation = gitOperation(dir)
-
-	// A repository without commits has no last commit time; that is not an error.
-	if out, _, err := query(dir, "git", "log", "-1", "--format=%ct"); err == nil {
-		status.LastCommit = parseUnix(out)
-	}
+	status.LastCommit = gitCommitTime(dir, status.Commit)
 	return status, nil
 }
 
@@ -43,6 +39,10 @@ func parseGitStatus(out string) model.RepoStatus {
 func applyGitHeader(status *model.RepoStatus, header string) {
 	key, value, _ := strings.Cut(header, " ")
 	switch key {
+	case "branch.oid":
+		if !strings.HasPrefix(value, "(") { // "(initial)": no commits yet
+			status.Commit = value
+		}
 	case "branch.head":
 		status.Branch = value
 	case "branch.upstream":

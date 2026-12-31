@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"charm.land/bubbles/v2/table"
@@ -190,13 +191,19 @@ func (m *Model) renderRows() {
 		tableCols[i] = table.Column{Title: c.title, Width: c.width}
 	}
 
+	// Every setter draws the whole table, so only call those that matter.
 	cursor := m.table.Cursor()
-	// The table panics if it holds rows with more cells than columns.
-	m.table.SetRows(nil)
-	m.table.SetWidth(max(1, m.width-appPaddingX))
-	m.table.SetColumns(tableCols)
+	width := max(1, m.width-appPaddingX)
+	if width != m.table.Width() || !slices.Equal(tableCols, m.table.Columns()) {
+		// The table panics if it holds rows with more cells than columns.
+		m.table.SetRows(nil)
+		m.table.SetWidth(width)
+		m.table.SetColumns(tableCols)
+	}
 	m.table.SetRows(rows)
-	m.table.SetCursor(max(0, min(cursor, len(rows)-1)))
+	if cursor = max(0, min(cursor, len(rows)-1)); cursor != m.table.Cursor() {
+		m.table.SetCursor(cursor)
+	}
 }
 
 // refreshTable is updateTable for changes the user didn't ask for: the same
@@ -206,14 +213,16 @@ func (m *Model) refreshTable() {
 	if repo := m.GetSelectedRepo(); repo != nil {
 		path = repo.Path
 	}
-	m.updateTable()
-	for i, repo := range m.sortedRepos {
-		if repo.Path == path {
-			m.currentPage = i / m.pageSize
-			m.renderRows()
-			m.table.SetCursor(i % m.pageSize)
-			return
-		}
+	m.applyFilter()
+	m.sortRepos()
+	m.currentPage = max(0, min(m.currentPage, m.getTotalPages()-1))
+	cursor := m.table.Cursor()
+	if i := slices.IndexFunc(m.sortedRepos, func(r model.Repo) bool { return r.Path == path }); i >= 0 {
+		m.currentPage, cursor = i/m.pageSize, i%m.pageSize
+	}
+	m.renderRows()
+	if cursor != m.table.Cursor() {
+		m.table.SetCursor(cursor)
 	}
 }
 

@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - Unreleased
+
+### Changed
+- Scans are about 3 times faster. git-scope remembers the directory tree in `~/.cache/git-scope/dirs` and only lists directories again that changed, reads statuses while it still looks for repositories, and starts one git process per repository instead of two.
+- Changes show up in well under 100 ms instead of a quarter of a second or more.
+- On macOS, one workspace with too many files no longer turns off instant updates for all of it. Only the repositories that don't fit are polled, every 2 seconds instead of 5, and commits in them usually still show up at once.
+- Background refreshes redraw the table once instead of three times.
+- `scan` prints the checked-out commit of git repositories.
+
 ## [1.4.1] - 2026-12-31
 
 ### Fixed

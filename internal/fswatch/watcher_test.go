@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -13,6 +14,9 @@ import (
 )
 
 func TestMain(m *testing.M) { testrepo.Main(m) }
+
+// quiet is how long nothing must happen to conclude that nothing will.
+const quiet = 600 * time.Millisecond
 
 type result struct {
 	paths []string
@@ -50,7 +54,7 @@ func settle(t *testing.T, rw *RepoWatcher) {
 	for {
 		select {
 		case <-rw.ready:
-		case <-time.After(3 * debounce):
+		case <-time.After(quiet):
 			return
 		case <-deadline:
 			t.Fatal("events never stopped")
@@ -90,7 +94,7 @@ func TestReportsOnlyTheChangedRepo(t *testing.T) {
 	expect(t, rw, "new branch", a)
 
 	testrepo.Write(t, filepath.Join(a, "skip", "x"), "changed")
-	if r, ok := next(rw, 3*debounce); ok {
+	if r, ok := next(rw, quiet); ok {
 		t.Fatalf("ignored path was reported: %+v", r)
 	}
 }
@@ -134,21 +138,17 @@ func TestReadingStatusDoesNotTriggerItself(t *testing.T) {
 			if s, err := vcs.Status(repo); err != nil || !s.IsDirty {
 				t.Fatalf("status = %+v, %v", s, err)
 			}
-			if r, ok := next(rw, 4*debounce); ok {
+			if r, ok := next(rw, quiet); ok {
 				t.Fatalf("reading the status caused an event: %+v", r)
 			}
 		})
 	}
 }
 
-func TestBudgetAndClose(t *testing.T) {
+func TestClose(t *testing.T) {
 	t.Parallel()
 	dir := testrepo.Dir(t)
 	testrepo.Git(t, dir)
-	_, err := newRepoWatcher([]model.Repo{{Path: dir, VCS: model.Git}}, Options{}, 5)
-	if !IsResourceLimitError(err) {
-		t.Fatalf("expected a resource limit error, got %v", err)
-	}
 	rw := start(t, []model.Repo{{Path: dir, VCS: model.Git}}, Options{})
 	_ = rw.Close()
 	_ = rw.Close()
@@ -164,7 +164,7 @@ func TestFailedWatchesDoNotUseTheBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rw.Close() })
-	if err := rw.addDir(filepath.Join(testrepo.Dir(t), "missing"), "repo"); err != nil {
+	if err := rw.addDir(filepath.Join(testrepo.Dir(t), "missing"), "repo", 0); err != nil {
 		t.Fatal(err)
 	}
 	// Listable but gone by the time it is watched: stand in for the race.
@@ -172,10 +172,46 @@ func TestFailedWatchesDoNotUseTheBudget(t *testing.T) {
 	if err := rw.watcher.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := rw.addDir(dir, "repo"); err == nil {
+	if err := rw.addDir(dir, "repo", 0); err == nil {
 		t.Fatal("watching with a closed watcher should fail")
 	}
 	if rw.used != 0 || len(rw.cost) != 0 || len(rw.owners) != 0 {
 		t.Fatalf("used %d, cost %v, owners %v", rw.used, rw.cost, rw.owners)
+	}
+}
+
+func TestOnlyReposOverTheBudgetNeedPolling(t *testing.T) {
+	t.Parallel()
+	root := testrepo.Dir(t)
+	small, large := filepath.Join(root, "small"), filepath.Join(root, "large")
+	testrepo.Git(t, small)
+	testrepo.Git(t, large)
+	for i := range 300 {
+		testrepo.Write(t, filepath.Join(large, "many", strconv.Itoa(i)), "x")
+	}
+	rw, err := newRepoWatcher([]model.Repo{{Path: large, VCS: model.Git}, {Path: small, VCS: model.Git}}, Options{Roots: []string{root}}, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rw.Close() })
+	settle(t, rw)
+	if got := rw.Unwatched(); !slices.Equal(got, []string{large}) {
+		t.Fatalf("unwatched = %v", got)
+	}
+	testrepo.Write(t, filepath.Join(small, "file"), "changed")
+	expect(t, rw, "edit in the small repo", small)
+	testrepo.Run(t, large, "git", "branch", "topic")
+	expect(t, rw, "new branch in the large repo", large)
+
+	// A repository that grows too large while it is watched needs polling too.
+	for i := range 300 {
+		testrepo.Write(t, filepath.Join(root, "outside", strconv.Itoa(i)), "x")
+	}
+	if err := os.Rename(filepath.Join(root, "outside"), filepath.Join(small, "outside")); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, rw, "large directory moved in", small)
+	if got := rw.Unwatched(); !slices.Equal(got, []string{large, small}) {
+		t.Fatalf("unwatched = %v", got)
 	}
 }

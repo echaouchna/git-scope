@@ -5,35 +5,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"sync"
 
+	"github.com/echaouchna/git-scope/internal/dirwalk"
 	"github.com/echaouchna/git-scope/internal/ignore"
 	"github.com/echaouchna/git-scope/internal/model"
 	"github.com/echaouchna/git-scope/internal/paths"
 	"github.com/echaouchna/git-scope/internal/vcs"
 )
-
-// alwaysIgnored are system and tool directories that never hold the user's
-// own repositories.
-var alwaysIgnored = []string{
-	// macOS/Linux system directories
-	"Library", ".Trash", ".cache", ".local",
-	// Package managers & runtimes
-	".npm", ".yarn", ".pnpm", ".bun", ".cargo", ".rustup", ".go",
-	".venv", ".pyenv", ".rbenv", ".nvm", ".sdkman",
-	// IDE extensions (contain third-party repos, not your code)
-	".vscode", ".vscode-server", ".cursor", ".zed", ".idea", ".atom",
-	// Shell & tools configs
-	".oh-my-zsh", ".tmux", ".vim", ".emacs.d", ".gemini",
-	// Docker/Cloud
-	".docker", ".kube", ".ssh", ".gnupg",
-	// Cloud sync (slow and likely duplicates)
-	"Google Drive", "OneDrive", "Dropbox", "iCloud",
-}
 
 // Options configures a scan.
 type Options struct {
@@ -46,62 +28,73 @@ type Options struct {
 // Repos finds the repositories under the roots and reads their status. The
 // result is sorted by path and has no duplicates, even if roots overlap.
 func Repos(opts Options) []model.Repo {
-	matcher := ignore.New(append(append([]string{}, alwaysIgnored...), opts.Ignore...)...)
-
+	matcher := ignore.New(opts.Ignore...)
 	var mu sync.Mutex
-	found := map[string]model.Repo{}
-	var wg sync.WaitGroup
-	for _, root := range opts.Roots {
-		wg.Go(func() {
-			walk(paths.Resolve(root), matcher, func(dir string) {
+	seen := map[string]bool{} // roots may overlap
+	repos := []model.Repo{}
+	slots := make(chan struct{}, maxWorkers())
+
+	roots := make([]string, len(opts.Roots))
+	for i, root := range opts.Roots {
+		roots[i] = paths.Resolve(root)
+	}
+
+	var walks, wg sync.WaitGroup
+	for _, root := range roots {
+		walks.Go(func() {
+			dirwalk.Load(root)
+			walk(root, matcher, func(dir string) {
 				info, ok := vcs.Detect(dir)
 				if !ok || (info.Submodule && !opts.IncludeSubmodules) {
 					return
 				}
 				mu.Lock()
 				defer mu.Unlock()
-				found[dir] = model.Repo{
-					Name:     filepath.Base(dir),
-					Path:     dir,
-					VCS:      info.VCS,
-					Worktree: info.Worktree,
+				if seen[dir] {
+					return
 				}
+				seen[dir] = true
+				// Read statuses while the walk goes on.
+				wg.Go(func() {
+					slots <- struct{}{}
+					defer func() { <-slots }()
+					repo := withStatus(model.Repo{Name: filepath.Base(dir), Path: dir, VCS: info.VCS, Worktree: info.Worktree})
+					mu.Lock()
+					defer mu.Unlock()
+					repos = append(repos, repo)
+				})
 			})
 		})
 	}
+	wg.Go(func() {
+		walks.Wait()
+		_ = dirwalk.Save(roots...) // it only makes the next scan faster
+	})
 	wg.Wait()
-
-	repos := make([]model.Repo, 0, len(found))
-	for _, repo := range found {
-		repos = append(repos, repo)
-	}
 	sort.Slice(repos, func(i, j int) bool { return repos[i].Path < repos[j].Path })
-	return RefreshStatuses(repos)
+	return repos
 }
 
-// walk calls onRepo for every directory under root that has a .git or .jj entry.
+func withStatus(repo model.Repo) model.Repo {
+	status, err := vcs.Status(repo)
+	if err != nil {
+		status.ScanError = err.Error()
+	}
+	repo.Status = status
+	return repo
+}
+
+// walk calls onRepo for every directory under root that has a .git or .jj
+// entry, possibly from several goroutines at once.
 func walk(root string, matcher *ignore.Matcher, onRepo func(dir string)) {
-	// Errors are skipped: unreadable directories and missing roots are normal.
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
+	skip := func(path string) bool {
+		rel, err := filepath.Rel(root, path)
+		return err == nil && matcher.Match(rel)
+	}
+	dirwalk.Walk(root, skip, func(dir dirwalk.Dir) {
+		if dir.HasRepo {
+			onRepo(dir.Path)
 		}
-		// .git is a file in linked worktrees and submodules.
-		if name := d.Name(); name == ".git" || name == ".jj" {
-			onRepo(filepath.Dir(path))
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		// The root was chosen explicitly, so ignore rules don't apply to it.
-		if !d.IsDir() || path == root {
-			return nil
-		}
-		if rel, err := filepath.Rel(root, path); err == nil && matcher.Match(rel) {
-			return filepath.SkipDir
-		}
-		return nil
 	})
 }
 
@@ -119,20 +112,18 @@ func PrintJSON(w io.Writer, repos []model.Repo) error {
 func RefreshStatuses(repos []model.Repo) []model.Repo {
 	out := make([]model.Repo, len(repos))
 	Parallel(len(repos), func(i int) {
-		repo := repos[i]
-		status, err := vcs.Status(repo)
-		if err != nil {
-			status.ScanError = err.Error()
-		}
-		repo.Status = status
-		out[i] = repo
+		out[i] = withStatus(repos[i])
 	})
 	return out
 }
 
+func maxWorkers() int {
+	return max(4, min(32, runtime.NumCPU()*2))
+}
+
 // Parallel calls fn for 0..n-1 on a bounded number of goroutines.
 func Parallel(n int, fn func(i int)) {
-	workers := min(n, max(4, min(32, runtime.NumCPU()*2)))
+	workers := min(n, maxWorkers())
 	next := make(chan int)
 	var wg sync.WaitGroup
 	for range workers {
