@@ -225,7 +225,7 @@ func (m *Model) syncLayout() {
 	}
 	free := m.height - appPaddingY - lipgloss.Height(m.dashboardHeader()) - lipgloss.Height(m.dashboardFooter())
 	pageSize := max(1, free-headerLines)
-	if pageSize == m.pageSize && m.table.Width() == max(1, m.width-appPaddingX) {
+	if pageSize == m.pageSize && pageSize == m.table.Height() && m.table.Width() == max(1, m.width-appPaddingX) {
 		return
 	}
 	// Find the highlighted repository before the page size changes its index.
