@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.6.0] - Unreleased
+## [1.6.0] - 2027-01-01
 
 ### Added
 - Unpublished work is found: commits on a branch without an upstream or on a detached HEAD count as commits to push (`↑`), and `⇡` counts other branches with commits that no remote has. Repositories without a remote are not affected. A repository with a remote that nothing was pushed to counts too. Other branches whose upstream was deleted are listed in the details, but need no attention, since they were usually merged.
