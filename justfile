@@ -59,3 +59,7 @@ tip-dry-run:
   CHANGELOG_VERSION="$(awk '/^## \[/ { line = $0; sub(/^## \[/, "", line); sub(/\].*$/, "", line); print line; exit }' CHANGELOG.md)" && \
   GORELEASER_CURRENT_TAG="v${CHANGELOG_VERSION}-tip.local" \
   mise exec -- goreleaser release --clean --snapshot --config .goreleaser-tip.yml
+
+# Measure scans, the watcher and drawing a large list.
+bench:
+  go test -run '^$' -bench . -benchtime 1s ./...

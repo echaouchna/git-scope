@@ -193,6 +193,15 @@ func runAction(ctx context.Context, repo model.Repo, opts BatchOptions) (string,
 	if err != nil {
 		return "", err
 	}
+	// Check again right before the change, however old the plan is.
+	if err := checkIdentity(repo); err != nil {
+		return "", err
+	}
+	if opts.Action != Fetch {
+		if err := checkUnchanged(repo); err != nil {
+			return "", err
+		}
+	}
 	timeout := opts.Action.Timeout()
 	if !opts.Interactive {
 		var cancel context.CancelFunc
@@ -206,6 +215,9 @@ func runAction(ctx context.Context, repo model.Repo, opts BatchOptions) (string,
 		cmd.Stdout = &out
 		cmd.Stderr = &out
 		if err = cmd.Run(); err != nil {
+			if ctx.Err() != nil {
+				killProcess(cmd)
+			}
 			break
 		}
 	}
@@ -225,11 +237,12 @@ func runAction(ctx context.Context, repo model.Repo, opts BatchOptions) (string,
 func actionCommand(ctx context.Context, dir string, argv []string, interactive bool) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
+	cmd.Env = Env(dir)
 	if interactive {
 		cmd.Stdin = os.Stdin
 		return cmd
 	}
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = Env(dir, "GIT_TERMINAL_PROMPT=0")
 	cmd.WaitDelay = 2 * time.Second
 	isolateProcess(cmd)
 	return cmd

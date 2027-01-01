@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/echaouchna/git-scope/internal/filter"
 	"github.com/echaouchna/git-scope/internal/standup"
 )
 
@@ -17,6 +18,7 @@ func (m *Model) enterCommandPaletteMode() tea.Cmd {
 	m.state = StateCommandPalette
 	m.palette.list = listCursor{}
 	m.palette.authors = nil
+	m.palette.targets = m.targetReposForAction()
 	m.palette.input.SetValue("")
 	focus := m.palette.input.Focus()
 	if len(m.repos) == 0 {
@@ -57,6 +59,7 @@ func (m Model) commandPaletteItems() []commandItem {
 		{label: "Clear search and filters", key: "clear"},
 		{label: "Select/deselect all filtered", key: "select_all"},
 		{label: "Open selected repo menu", key: "open_repo"},
+		{label: "Show details of selected repo", key: "details"},
 		{label: "Switch workspace", key: "workspace"},
 		{label: "Standup (24h, all branches)", key: "standup:24h"},
 		{label: "Standup (3d, all branches)", key: "standup:3d"},
@@ -67,6 +70,12 @@ func (m Model) commandPaletteItems() []commandItem {
 		{label: "Show shortcuts", key: "shortcuts"},
 		{label: "Show last action logs", key: "action_logs"},
 		{label: "Quit", key: "quit"},
+	}
+	for _, name := range m.cfg.GroupNames() {
+		items = append(items, commandItem{label: "Switch to group " + name, key: "group:" + name})
+	}
+	if m.workspace.active != "" && !m.pick.active {
+		items = append(items, commandItem{label: "Return to the configured directories", key: "configured"})
 	}
 	for _, author := range m.palette.authors {
 		items = append(items, commandItem{
@@ -85,11 +94,11 @@ func (m Model) filteredCommandItems() []commandItem {
 	}
 	result := make([]commandItem, 0, len(items))
 	for _, item := range items {
-		fields := []searchField{
-			{value: strings.ToLower(item.label), allowFuzzy: true},
-			{value: strings.ToLower(item.key), allowFuzzy: true},
+		fields := []filter.Field{
+			{Value: strings.ToLower(item.label), Fuzzy: true},
+			{Value: strings.ToLower(item.key), Fuzzy: true},
 		}
-		if matchesAllSearchTerms(query, fields) {
+		if filter.MatchWords(query, fields) {
 			result = append(result, item)
 		}
 	}
@@ -120,6 +129,7 @@ func (m Model) shortcutsEntries() []string {
 		"Navigation: ↑/↓ or j/k move, across pages",
 		"Navigation: [/] or PgUp/PgDn previous/next page",
 		"Navigation: Enter open the repo with a tool or command",
+		"Navigation: d changed files and recent commits",
 		"Bookmarks: b toggle bookmark on current repo",
 		"Bookmarks: B open bookmarks screen",
 		"Selection: Space select/deselect current repo",
@@ -127,6 +137,8 @@ func (m Model) shortcutsEntries() []string {
 		"Actions: a open actions (pull, switch, branch, merge, fetch, push)",
 		"Actions: l open last action logs (Ctrl+L while typing a branch)",
 		"Search: / search by name, branch, path or VCS (git, jj)",
+		"Search: is:dirty branch:feat/* vcs:jj filter",
+		"Search: -is:clean excludes",
 		"Search: c clear search/filters",
 		"Refresh: r rescan repositories",
 		"View: f cycle filter (dirty, clean, needs attention, unpushed)",
@@ -137,7 +149,7 @@ func (m Model) shortcutsEntries() []string {
 		"Meta: ? open shortcuts",
 		"Meta: q quit",
 		"Status: ✗ error  ! conflict or unfinished operation  ● dirty  ○ clean",
-		"Sync: ↑ commits to push  ↓ commits to pull",
+		"Sync: ↑ to push  ↓ to pull  ⇡ other branches",
 		"Changes: ! conflicts  + staged  ~ modified  ? untracked",
 		"Repository: ★ bookmarked  ⎇ linked worktree or jj workspace",
 	}
@@ -151,17 +163,22 @@ func (m Model) runCommand(command string) (tea.Model, tea.Cmd) {
 	case "rescan":
 		return m.rescan()
 	case "search":
-		return m.enterSearchMode()
+		return m, m.enterSearchMode()
 	case "workspace":
 		return m.enterWorkspaceMode()
+	case "configured":
+		m.workspace.active, m.workspace.roots, m.workspace.group = "", nil, ""
+		return m.rescan()
 	case "palette":
 		return m, m.enterCommandPaletteMode()
 	case "open_repo":
 		if repo := m.GetSelectedRepo(); repo != nil {
 			m.enterOpenRepoMode(*repo)
 		}
+	case "details":
+		return m.enterDetailsMode()
 	case "actions":
-		m.enterGitActionMode()
+		m.enterGitActionMode(m.targetReposForAction())
 	case "shortcuts":
 		m.state = StateShortcuts
 		m.shortcutsList = listCursor{}
@@ -218,10 +235,10 @@ func (m Model) runListCommand(command string) (tea.Model, tea.Cmd) {
 // "standup_current:<period>" and "standup_author:<name>".
 func (m Model) runParameterCommand(command string) (tea.Model, tea.Cmd) {
 	kind, value, _ := strings.Cut(command, ":")
-	opts := standup.Options{Since: value, AllBranches: true}
+	opts := standup.Options{Since: value, AllBranches: true, Limit: standup.DefaultLimit}
 	switch kind {
 	case "run":
-		m.enterGitActionMode()
+		m.enterGitActionMode(m.palette.targets)
 		for i, item := range gitActionMenu {
 			if string(item.action) == value {
 				m.action.cursor = i
@@ -229,11 +246,13 @@ func (m Model) runParameterCommand(command string) (tea.Model, tea.Cmd) {
 			}
 		}
 		return m.startGitActionRun()
+	case "group":
+		return m.switchToGroup(value)
 	case "standup":
 	case "standup_current":
 		opts.AllBranches = false
 	case "standup_author":
-		opts = standup.Options{Since: "24h", AllBranches: true, Author: value}
+		opts.Since, opts.Author = "24h", value
 	default:
 		return m, nil
 	}
@@ -267,7 +286,11 @@ func (m Model) handleCommandPaletteMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd
 		}
 		m.state = m.homeState()
 		m.palette.input.Blur()
-		return m.runCommand(items[m.palette.list.index].key)
+		if key := items[m.palette.list.index].key; key != "actions" {
+			return m.runCommand(key)
+		}
+		m.enterGitActionMode(m.palette.targets)
+		return m, nil
 	}
 	if m.palette.list.handleKey(key, len(items), m.commandPaletteVisibleRows()) {
 		return m, nil

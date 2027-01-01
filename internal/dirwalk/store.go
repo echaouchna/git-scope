@@ -193,3 +193,12 @@ func (d *decoder) text() string {
 	d.data = d.data[size:]
 	return s
 }
+
+// Forget drops what is known about all directories, but not what is
+// saved on disk. It is for measuring how long a first scan takes.
+func Forget() {
+	known.mu.Lock()
+	defer known.mu.Unlock()
+	clear(known.nodes)
+	known.dirty = false
+}

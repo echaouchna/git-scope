@@ -3,6 +3,7 @@ package vcs
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -75,17 +76,34 @@ func jjStatus(dir string) (model.RepoStatus, error) {
 	}
 	ahead := "(remote_bookmarks()..@ ~ " + jjUndescribed + ")"
 	behind := "(@.." + target + ")"
-	template := fmt.Sprintf(`if(self.contained_in(%q), "a") ++ if(self.contained_in(%q), "b") ++ if(remote_bookmarks.any(|b| b.remote() != "git"), "r") ++ "\n"`, ahead, behind)
+	// Bookmarks elsewhere that no remote has.
+	others := "(bookmarks() ~ ::@ ~ ::remote_bookmarks())"
+	template := fmt.Sprintf(`if(self.contained_in(%q), "a") ++ if(self.contained_in(%q), "b") ++ if(remote_bookmarks.any(|b| b.remote() != "git"), "r") ++ "\x1f" ++ if(self.contained_in(%q), local_bookmarks.map(|b| b.name()).join(",")) ++ "\n"`, ahead, behind, others)
 	out, _, err = jjRun(dir, mode, "log", "--no-graph",
-		"-r", ahead+" | "+behind+" | latest(remote_bookmarks(), 1)", "-T", template)
+		"-r", ahead+" | "+behind+" | "+others+" | latest(remote_bookmarks(), 1)", "-T", template)
 	if err != nil {
 		return status, fmt.Errorf("jj log: %w", err)
 	}
 	// Without a remote every commit would count as unpushed, which is noise.
-	if strings.Contains(out, "r") {
-		status.Ahead = strings.Count(out, "a")
-		status.Behind = strings.Count(out, "b")
+	remote := false
+	for _, line := range nonEmptyLines(out) {
+		flags, names, _ := strings.Cut(line, jjFieldSep)
+		remote = remote || strings.Contains(flags, "r")
+		status.Ahead += strings.Count(flags, "a")
+		status.Behind += strings.Count(flags, "b")
+		if names != "" {
+			status.UnpushedBranches = append(status.UnpushedBranches, strings.Split(names, ",")...)
+		}
 	}
+	if !remote {
+		// It may have a remote that nothing was pushed to yet.
+		remotes, _, err := jjRun(dir, mode, "git", "remote", "list")
+		remote = err == nil && strings.TrimSpace(remotes) != ""
+	}
+	if !remote {
+		status.Ahead, status.Behind, status.UnpushedBranches = 0, 0, nil
+	}
+	slices.Sort(status.UnpushedBranches)
 	return status, nil
 }
 
@@ -139,7 +157,8 @@ func jjBookmarks(dir string) ([]string, error) {
 func jjLog(dir string, opts LogOptions, template string) ([]string, error) {
 	scope := "::@"
 	if opts.AllBranches {
-		scope = "all()"
+		// Leave out what is only on a remote, because others pushed it.
+		scope = "(all() ~ (::remote_bookmarks() ~ ::(bookmarks() | working_copies())))"
 	}
 	revset := fmt.Sprintf("%s & committer_date(after:%s) ~ root() ~ %s", scope, strconv.Quote(opts.Since), jjUndescribed)
 	if author := strings.TrimSpace(opts.Author); author != "" {

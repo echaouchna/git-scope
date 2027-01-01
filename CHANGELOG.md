@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - Unreleased
+
+### Added
+- Unpublished work is found: commits on a branch without an upstream or on a detached HEAD count as commits to push (`↑`), and `⇡` counts other branches with commits that no remote has. Repositories without a remote are not affected. A repository with a remote that nothing was pushed to counts too. Other branches whose upstream was deleted are listed in the details, but need no attention, since they were usually merged.
+- Details screen (`d`) with changed files, recent commits, upstream, unpushed branches and the last fetch.
+- `groups` in the config file, used with `--group` on the command line and from the command palette.
+- Filters such as `is:dirty branch:feat/* -vcs:jj`, in the search and with `--filter`.
+- `git-scope pick` prints the path of the chosen repository, for `cd "$(git-scope pick)"`.
+- Actions check every repository first. Those where the action can't work are skipped with a reason, and the dashboard asks before it runs in the others.
+- `push` says which branches it leaves unpushed, since git only pushes the checked-out one.
+- `standup --format markdown` and `--format json`.
+- The dashboard finds newly cloned repositories by itself.
+- The time of the last fetch in the details line and in `scan`.
+
+### Changed
+- `standup` reports local branches only, as documented. It used to include commits that others pushed.
+- Batch commands report skipped repositories separately. They still end with an error if any was skipped.
+- The arrow keys move through the results while you type a search.
+
+### Fixed
+- Actions in the dashboard run in the repositories that were targeted when the modal or the palette was opened, and the modal names them. A background refresh could change the target.
+- Commands in a repository with a broken `.git` directory no longer change the repository around it, and its status is an error instead of that of its parent.
+- A `GIT_DIR` in the environment, as in git hooks, no longer sends every command to that repository.
+- A `-config` file that doesn't exist, a variable in `roots` that isn't set, and empty arguments are errors. They used to select the current directory. The dashboard still creates the default config file, but not one given with `-config`; use `git-scope -config <path> init`.
+- Actions don't run if another branch or commit was checked out since they were planned, for example while the command line waited for an answer.
+- Batch commands refuse to run if a configured directory is missing or unreadable. `status` and the other reports print a warning.
+- Quitting stops a running action, also when the terminal is closed. It used to go on in the background. Commands can now clean up their lock files when they are cancelled.
+- Changes to `Cargo.lock`, `yarn.lock` and other `.lock` files in a working tree refresh the dashboard.
+- Creating a branch in several worktrees of one repository no longer fails in all but the first.
+
 ## [1.5.1] - 2026-12-31
 
 ### Fixed

@@ -43,7 +43,7 @@ func (m Model) columns() []column {
 	}
 	cols = append(cols,
 		column{title: "Branch", width: 8, weight: 3, value: status(func(s model.RepoStatus) string { return s.Branch })},
-		column{title: "Sync", width: 7, value: status(func(s model.RepoStatus) string { return orDash(s.SyncLabel()) })},
+		column{title: "Sync", width: 8, value: status(func(s model.RepoStatus) string { return orDash(s.SyncLabel()) })},
 	)
 	if m.width >= wideTable {
 		cols = append(cols,

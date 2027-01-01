@@ -9,9 +9,9 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/echaouchna/git-scope/internal/model"
-	"github.com/echaouchna/git-scope/internal/scan"
 	"github.com/echaouchna/git-scope/internal/vcs"
 )
 
@@ -22,9 +22,10 @@ type batchArgs struct {
 	yes    bool
 }
 
-func parseBatchArgs(action vcs.Action, args []string) (batchArgs, error) {
+func parseBatchArgs(action vcs.Action, args []string, sel *selection) (batchArgs, error) {
 	b := batchArgs{BatchOptions: vcs.BatchOptions{Action: action}}
 	fs := newFlags(string(action))
+	sel.addFlags(fs)
 	for _, name := range []string{"n", "dry-run"} {
 		fs.BoolVar(&b.dryRun, name, false, "")
 	}
@@ -56,51 +57,67 @@ func parseBatchArgs(action vcs.Action, args []string) (batchArgs, error) {
 	return b, err
 }
 
-func runBatch(action vcs.Action, args []string, configPath string) error {
-	opts, err := parseBatchArgs(action, args)
+func runBatch(action vcs.Action, args []string, sel selection) error {
+	opts, err := parseBatchArgs(action, args, &sel)
 	if err != nil {
 		return err
 	}
-	cfg, err := loadConfig(configPath, opts.dirs)
+	repos, err := sel.reposToChange(opts.dirs)
 	if err != nil {
 		return err
 	}
-	repos := scan.Repos(cfg.ScanOptions())
 	if len(repos) == 0 {
 		fmt.Println("No repositories found.")
 		return nil
 	}
+	plan := vcs.Plan(repos, opts.BatchOptions)
 	if opts.dryRun {
-		return printPlan(os.Stdout, repos, opts.BatchOptions)
+		printPlan(os.Stdout, plan)
+		return nil
 	}
 	// Fetching never changes local work, so there is nothing to confirm.
-	if !opts.yes && action != vcs.Fetch {
-		if err := printPlan(os.Stdout, repos, opts.BatchOptions); err != nil {
-			return err
-		}
-		if err := confirm(os.Stdin, os.Stdout, len(repos)); err != nil {
+	if count := len(vcs.Runnable(plan)); !opts.yes && action != vcs.Fetch && count > 0 {
+		printPlan(os.Stdout, plan)
+		if err := confirm(os.Stdin, os.Stdout, count); err != nil {
 			return err
 		}
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	if opts.yes {
+		printNotes(os.Stdout, plan)
+	}
+
+	// The commands run in process groups of their own, so they have to be
+	// stopped before git-scope ends.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	return executeBatch(ctx, os.Stdout, repos, opts.BatchOptions)
+	return executeBatch(ctx, os.Stdout, plan, opts.BatchOptions)
 }
 
-func printPlan(w io.Writer, repos []model.Repo, opts vcs.BatchOptions) error {
-	for _, repo := range repos {
-		commands, err := vcs.Commands(repo.VCS, opts.Action, opts.Branch)
-		if err != nil {
-			return err
+func printPlan(w io.Writer, plan []vcs.Step) {
+	for _, step := range plan {
+		if step.Skip != "" {
+			_, _ = fmt.Fprintf(w, "[%s] SKIP: %s\n", step.Repo.Path, step.Skip)
+			continue
 		}
-		lines := make([]string, len(commands))
-		for i, argv := range commands {
+		lines := make([]string, len(step.Commands))
+		for i, argv := range step.Commands {
 			lines[i] = vcs.FormatCommand(argv)
 		}
-		_, _ = fmt.Fprintf(w, "[%s] %s\n", repo.Path, strings.Join(lines, " && "))
+		_, _ = fmt.Fprintf(w, "[%s] %s\n", step.Repo.Path, strings.Join(lines, " && "))
+		for _, note := range step.Notes {
+			_, _ = fmt.Fprintf(w, "  note: %s\n", note)
+		}
 	}
-	return nil
+}
+
+// printNotes prints what is worth knowing if the plan itself isn't shown.
+func printNotes(w io.Writer, plan []vcs.Step) {
+	for _, step := range plan {
+		for _, note := range step.Notes {
+			_, _ = fmt.Fprintf(w, "[%s] note: %s\n", step.Repo.Path, note)
+		}
+	}
 }
 
 func confirm(in io.Reader, out io.Writer, count int) error {
@@ -118,10 +135,18 @@ func confirm(in io.Reader, out io.Writer, count int) error {
 	}
 }
 
-// executeBatch prints each result as soon as its repository is done.
-func executeBatch(ctx context.Context, w io.Writer, repos []model.Repo, opts vcs.BatchOptions) error {
+// executeBatch prints each result as soon as its repository is done. Skipped
+// repositories count as an error, so that scripts notice them.
+func executeBatch(ctx context.Context, w io.Writer, plan []vcs.Step, opts vcs.BatchOptions) error {
 	var mu sync.Mutex
 	done, failed := 0, 0
+	repos := vcs.Runnable(plan)
+	skipped := len(plan) - len(repos)
+	for _, step := range plan {
+		if step.Skip != "" {
+			_, _ = fmt.Fprintf(w, "[%s] SKIPPED: %s\n", step.Repo.Path, step.Skip)
+		}
+	}
 	vcs.RunBatch(ctx, repos, opts, func(e vcs.Event) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -143,12 +168,12 @@ func executeBatch(ctx context.Context, w io.Writer, repos []model.Repo, opts vcs
 		}
 	})
 
-	_, _ = fmt.Fprintf(w, "\n%s: %d ok, %d failed, %d not run\n", opts.Action, done-failed, failed, len(repos)-done)
+	_, _ = fmt.Fprintf(w, "\n%s: %d ok, %d failed, %d skipped, %d not run\n", opts.Action, done-failed, failed, skipped, len(repos)-done)
 	switch {
 	case ctx.Err() != nil:
 		return fmt.Errorf("interrupted")
-	case failed > 0:
-		return fmt.Errorf("%d of %d repositories failed", failed, len(repos))
+	case failed+skipped > 0:
+		return fmt.Errorf("%d of %d repositories failed, %d skipped", failed, len(plan), skipped)
 	}
 	return nil
 }

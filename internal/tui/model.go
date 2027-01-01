@@ -2,7 +2,6 @@ package tui
 
 import (
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -12,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/echaouchna/git-scope/internal/config"
+	"github.com/echaouchna/git-scope/internal/filter"
 	"github.com/echaouchna/git-scope/internal/model"
 )
 
@@ -30,6 +30,7 @@ const (
 	StateShortcuts
 	StateCommandPalette
 	StateActionLogs
+	StateDetails
 )
 
 // SortMode represents different sorting options
@@ -62,6 +63,7 @@ const (
 type Model struct {
 	initCmd   tea.Cmd
 	cfg       *config.Config
+	pick      pickState
 	state     State
 	statusMsg string
 	width     int
@@ -90,10 +92,13 @@ type Model struct {
 	scan          scanState
 	watch         watchState
 	nudge         nudgeState
+	details       detailsState
 }
 
 // NewModel creates a new TUI model
-func NewModel(cfg *config.Config) Model {
+func NewModel(cfg *config.Config) Model { return newModel(cfg, Options{}) }
+
+func newModel(cfg *config.Config, opts Options) Model {
 	m := Model{
 		cfg:               cfg,
 		state:             StateLoading,
@@ -113,6 +118,11 @@ func NewModel(cfg *config.Config) Model {
 		action:    actionState{input: newInput("branch name (e.g. main or feature/my-work)", 100, 40)},
 		logs:      logsState{input: newInput("Filter logs (Tab autocomplete authors)", 120, 58)},
 		open:      openState{input: newInput("Search options or type :<command>...", 80, 42)},
+	}
+	m.search.query = opts.Search
+	if opts.Group != "" {
+		m.workspace.active, m.workspace.group = "group "+opts.Group, opts.Group
+		m.workspace.roots, _ = cfg.GroupRoots(opts.Group) // the scan reports errors
 	}
 	m.initCmd = tea.Batch(m.spinner.Tick, m.startScan(true))
 	return m
@@ -151,7 +161,8 @@ func (m Model) GetSelectedRepo() *model.Repo {
 // applyFilter filters repos based on current filter mode and search query
 func (m *Model) applyFilter() {
 	m.filteredRepos = make([]model.Repo, 0, len(m.repos))
-	query := strings.ToLower(strings.TrimSpace(m.activeSearchQuery()))
+	// While a state is being typed, it matches nothing.
+	query, _ := filter.Parse(m.activeSearchQuery())
 	bookmarkOnly := m.bookmarks.open
 
 	for _, r := range m.repos {
@@ -173,91 +184,16 @@ func (m *Model) applyFilter() {
 				continue
 			}
 		case FilterUnpushed:
-			if r.Status.Ahead == 0 {
+			if !r.Status.HasUnpushed() {
 				continue
 			}
 		}
 
-		// Apply search query
-		if query != "" {
-			fields := []searchField{
-				{value: strings.ToLower(r.Name), allowFuzzy: true},
-				{value: strings.ToLower(r.Status.Branch), allowFuzzy: true},
-				{value: string(r.VCS), allowFuzzy: false},
-				{value: strings.ToLower(filepath.ToSlash(r.Path)), allowFuzzy: false},
-			}
-
-			// Space-separated terms must all match at least one field.
-			if !matchesAllSearchTerms(query, fields) {
-				continue
-			}
+		if !query.Match(r) {
+			continue
 		}
-
 		m.filteredRepos = append(m.filteredRepos, r)
 	}
-}
-
-type searchField struct {
-	value      string
-	allowFuzzy bool
-}
-
-func matchesAllSearchTerms(query string, fields []searchField) bool {
-	terms := strings.Fields(query)
-	if len(terms) == 0 {
-		return false
-	}
-	// Keep multi-term queries strict to avoid broad matches on long paths.
-	allowFuzzy := len(terms) == 1
-
-	for _, term := range terms {
-		matched := false
-		for _, field := range fields {
-			if searchTermMatchesField(term, field, allowFuzzy) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return false
-		}
-	}
-
-	return true
-}
-
-func searchTermMatchesField(term string, field searchField, allowFuzzy bool) bool {
-	candidate := field.value
-	if term == "" || candidate == "" {
-		return false
-	}
-	if strings.Contains(candidate, term) {
-		return true
-	}
-	if !allowFuzzy || !field.allowFuzzy {
-		return false
-	}
-	return fuzzySubsequenceMatch(term, candidate)
-}
-
-// fuzzySubsequenceMatch checks whether all query chars appear in order.
-func fuzzySubsequenceMatch(query, value string) bool {
-	q := []rune(query)
-	if len(q) == 0 {
-		return true
-	}
-
-	idx := 0
-	for _, ch := range value {
-		if ch == q[idx] {
-			idx++
-			if idx == len(q) {
-				return true
-			}
-		}
-	}
-
-	return false
 }
 
 // sortRepos sorts the filtered repos based on current sort mode
@@ -494,7 +430,7 @@ func (m Model) selectedReposCount() int {
 	return len(m.selectedRepoPaths)
 }
 
-func (m Model) targetReposForAction() ([]model.Repo, string) {
+func (m Model) targetReposForAction() actionTargets {
 	if len(m.selectedRepoPaths) > 0 {
 		targets := make([]model.Repo, 0, len(m.selectedRepoPaths))
 		for _, repo := range m.sortedRepos {
@@ -519,19 +455,19 @@ func (m Model) targetReposForAction() ([]model.Repo, string) {
 				}
 			}
 		}
-		return targets, "selected"
+		return actionTargets{targets, "selected"}
 	}
 
 	repo := m.GetSelectedRepo()
 	if repo == nil {
-		return nil, "highlighted"
+		return actionTargets{nil, "highlighted"}
 	}
-	return []model.Repo{*repo}, "highlighted"
+	return actionTargets{[]model.Repo{*repo}, "highlighted"}
 }
 
 func (m Model) currentWorkspacePath() string {
-	if m.workspace.active != "" {
-		return m.workspace.active
+	if m.workspace.active != "" && len(m.workspace.roots) > 0 {
+		return m.workspace.roots[0]
 	}
 	if len(m.cfg.Roots) > 0 && m.cfg.Roots[0] != "" {
 		return m.cfg.Roots[0]

@@ -13,7 +13,8 @@ import (
 	"github.com/echaouchna/git-scope/internal/vcs"
 )
 
-const commitLimit = 5
+// DefaultLimit is the number of commits listed for each repository on screen.
+const DefaultLimit = 5
 
 // Options selects what a report covers.
 type Options struct {
@@ -21,6 +22,8 @@ type Options struct {
 	Since       string
 	AllBranches bool
 	Author      string
+	// Limit is the number of commits to list for each repository; 0 lists all.
+	Limit int
 }
 
 // Entry is one repository with recent commits or uncommitted changes.
@@ -56,7 +59,7 @@ func (o Options) logOptions(limit int) vcs.LogOptions {
 func Collect(repos []model.Repo, opts Options) []Entry {
 	all := make([]Entry, len(repos))
 	scan.Parallel(len(repos), func(i int) {
-		commits, err := vcs.Log(repos[i], opts.logOptions(commitLimit))
+		commits, err := vcs.Log(repos[i], opts.logOptions(opts.Limit))
 		all[i] = Entry{Repo: repos[i], Commits: commits, Err: err}
 	})
 

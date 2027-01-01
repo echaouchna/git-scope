@@ -21,7 +21,9 @@ type openRepoOption struct {
 	// Either a program with arguments, or a command line for the shell.
 	argv    []string
 	command string
-	dismiss bool
+	// repoOnly tools must not fall back to a repository around a broken one.
+	repoOnly bool
+	dismiss  bool
 }
 
 type toolKind int
@@ -83,7 +85,7 @@ func (m Model) openRepoOptions() []openRepoOption {
 			continue
 		}
 		if m.open.installed[tool.argv[0]] {
-			opts = append(opts, openRepoOption{label: tool.label, argv: tool.argv})
+			opts = append(opts, openRepoOption{label: tool.label, argv: tool.argv, repoOnly: tool.kind != anyTool})
 		}
 	}
 	return append(opts, openRepoOption{label: "Dismiss", dismiss: true})
@@ -192,6 +194,9 @@ func (m Model) runOpenRepoOption(opt openRepoOption) (tea.Model, tea.Cmd) {
 	}
 	m.statusMsg = fmt.Sprintf("Opening %s with %s...", m.open.repo.Name, opt.label)
 	cmd.Dir = m.open.repo.Path
+	if opt.command != "" || opt.repoOnly {
+		cmd.Env = vcs.Env(cmd.Dir)
+	}
 	return m, tea.ExecProcess(cmd, func(err error) tea.Msg { return editorClosedMsg{err: err} })
 }
 
