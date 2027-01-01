@@ -19,19 +19,25 @@ func gitStatus(dir string) (model.RepoStatus, error) {
 	status := parseGitStatus(out)
 	status.Operation = gitOperation(dir)
 	status.LastCommit = gitCommitTime(dir, status.Commit)
+	status.LastFetch = gitLastFetch(dir)
+	addUnpushed(dir, &status)
 	return status, nil
 }
 
 // parseGitStatus parses `git status --porcelain=v2 --branch --show-stash`.
 func parseGitStatus(out string) model.RepoStatus {
 	var status model.RepoStatus
+	compared := false
 	for line := range strings.SplitSeq(out, "\n") {
 		if header, ok := strings.CutPrefix(line, "# "); ok {
 			applyGitHeader(&status, header)
+			compared = compared || strings.HasPrefix(header, "branch.ab ")
 			continue
 		}
 		applyGitEntry(&status, line)
 	}
+	// git leaves out the comparison if the upstream doesn't exist.
+	status.UpstreamGone = status.Upstream != "" && status.Commit != "" && !compared
 	status.IsDirty = status.Staged+status.Unstaged+status.Untracked+status.Conflicts > 0
 	return status
 }
@@ -122,7 +128,11 @@ func gitBranches(dir string) ([]string, error) {
 func gitLog(dir string, opts LogOptions, format string) ([]string, error) {
 	args := []string{"log", "--since=" + opts.Since, "--format=" + format}
 	if opts.AllBranches {
-		args = append(args, "--exclude=refs/stash", "--all")
+		// Local branches only: --all would add what others pushed.
+		args = append(args, "--branches")
+		if opts.Detached {
+			args = append(args, "HEAD")
+		}
 	}
 	if author := strings.TrimSpace(opts.Author); author != "" {
 		args = append(args, "--author="+author)

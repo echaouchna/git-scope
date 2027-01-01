@@ -63,6 +63,8 @@ git-scope scan-all              # Scan your whole home directory
 git-scope standup               # Summarise recent work (default: 24h, all branches)
 git-scope standup 3d --current-branch
 git-scope standup 3d --author "Jane Doe"
+git-scope standup --format markdown   # Or json, to paste or process it
+git-scope pick                  # Choose a repo and print its path
 git-scope init                  # Create the config file interactively
 git-scope issue                 # Open the GitHub issues page
 git-scope help                  # Show all commands and options
@@ -85,6 +87,41 @@ All of them except `fetch` list what will run and ask first. Options:
 - `--yes` (`-y`): don't ask. **Scripts need this.**
 - `--jobs N` (`-j`): how many repositories to process at once.
 - `--interactive` (`-i`): one at a time, so that git or ssh can ask for a password.
+
+Every repository is checked first. Where the action can't work, for example because a merge is unfinished or the branch doesn't exist, it is skipped with the reason, and the command ends with an error.
+
+#### Choose repositories
+
+These work with the dashboard and every command above except `scan-all`, `init`, `issue` and `help`:
+
+```bash
+git-scope --group payments                    # A group from the config file
+git-scope status --group payments
+git-scope push --filter "is:ahead -is:dirty"  # Those that match
+```
+
+The same filters work in the search (`/`). All terms must match:
+
+| Term | Matches |
+| :--- | :--- |
+| `is:dirty` | Also `clean`, `ahead`, `behind`, `unpushed`, `conflict`, `error`, `attention`, `stashed`, `worktree` |
+| `branch:feat/*` | The branch; also `name:`, `path:` and `vcs:`. Without `*`, any part of it |
+| `-is:dirty` | A leading `-` excludes |
+| `api` | Name, branch, path or VCS |
+
+#### Jump to a repository
+
+`git-scope pick` opens the dashboard as a chooser. For your `.bashrc` or `.zshrc`:
+
+```bash
+gs() { local dir; dir="$(git-scope pick "$@")" && cd "$dir"; }
+```
+
+For fish:
+
+```fish
+function gs; set -l dir (git-scope pick $argv); and cd $dir; end
+```
 
 *By default, it recursively scans the current directory. You can configure permanent root paths later.*
 
@@ -112,19 +149,34 @@ All of them except `fetch` list what will run and ask first. Options:
   * **🔍 Fast Search** — Find repos by name or branch (`/`).
   * **🥋 git and jj** — Both kinds of repository side by side, including colocated ones, linked worktrees and jj workspaces.
   * **🚦 Most Urgent First** — Errors, conflicts and unfinished merges or rebases come first, then uncommitted changes, then commits to push or pull.
+  * **🔦 Forgotten Work** — Finds commits that are on no remote, even on branches without an upstream or ones you switched away from.
+  * **🔬 Details** — Changed files, recent commits and the last fetch of a repo, without leaving the dashboard (`d`).
+  * **🗂️ Groups** — Name sets of repos and use them everywhere (`--group`, or `Ctrl+P`).
   * **🛡️ Filters** — Show only dirty, clean or unpushed repos, or everything that needs attention (`f`).
   * **📄 Pagination** — Navigate large repo lists with page-by-page browsing (`[` / `]`). A page fills the terminal, and moving past the last row turns the page.
   * **🚀 Open Project Menu** — Open the selected repo with your editor, Neovim, lazygit, GitUI, Tig, jjui, lazyjj or VS Code (shown only when installed and suited to the repo).
   * **🔎 Searchable Open Menu** — Open options can be filtered by typing and are scrollable (`↑/↓`, `PgUp/PgDn`).
   * **☑ Selection Workflow** — Select/deselect repos inline (`Space`), with select/deselect-all (`Ctrl+A`) for filtered results.
   * **⚙️ In-TUI Git Actions** — Pull, switch, create branch, merge, fetch and push, with a preview of the commands and branch autocomplete (`a`).
-  * **📦 Batch Actions** — Run actions on selected repos; if none are selected, runs on the highlighted repo.
+  * **📦 Batch Actions** — Run actions on selected repos; if none are selected, runs on the highlighted repo. Repos where it can't work are listed before anything changes.
   * **🌿 Common Branch Suggestions** — For `switch` (and merge suggestions), branch autocomplete only suggests branches common across targets.
   * **📜 Action Logs On Demand** — Logs are available through the `l` shortcut from the dashboard or Git Actions modal.
-  * **👀 Background File Watcher** — Only the repos that changed are refreshed, usually within 100 ms. On macOS, repos with too many files to watch are polled instead.
+  * **👀 Background File Watcher** — Only the repos that changed are refreshed, usually within 100 ms, and new clones show up by themselves. On macOS, repos with too many files to watch are polled instead.
   * **⚡ Blazing Fast** — The last known state shows at once while a fresh scan runs in the background.
   * **📊 Dashboard Stats** — See branch, commits to push (`↑`) and pull (`↓`), changed files, stashes and the age of the last commit.
   * **🔗 Symlink Support** — Symlinked directories resolve transparently (great for Codespaces/devcontainers).
+
+-----
+
+## 🔦 Commits to push
+
+- `↑` counts commits that the upstream of the checked-out branch doesn't have. Without an upstream, or if it was deleted, it counts those that are on no remote.
+- `⇡` counts the *other* local branches with commits that are on no remote.
+- Other branches whose upstream was deleted were usually merged by squashing. They are listed as "Merged?" in the details (`d`), and don't count as needing attention.
+- `push` only pushes what is checked out. It lists the branches that stay unpushed; switch to one, or use `git push <remote> <branch>`, to publish it.
+- Repositories without a remote have nothing to push to, so none of this applies to them.
+
+What counts is what you last fetched, so the details also show when that was.
 
 -----
 
@@ -174,6 +226,7 @@ Typical git workflows involve "tunnel vision"—working deep inside one reposito
 | `Ctrl+A` | Select/Deselect all filtered repos |
 | `[` / `]` or `PgUp` / `PgDn` | **Page Navigation** (Previous / Next) |
 | `Enter` | **Open Project Menu** |
+| `d` | Show **Details** of the repo |
 | `a` | Open the **Actions** modal (supports batch run) |
 | `l` | Open **Last Action Logs** (`Ctrl+L` in the actions modal) |
 | `Ctrl+P` | Open **Command Palette** (search + run commands) |
@@ -208,6 +261,13 @@ ignore:
 editor: code # any executable command available in PATH
 
 includeSubmodules: false # list git submodules as separate repos
+
+groups: # git-scope --group payments
+  payments:
+    - ~/work/payment-api
+    - ~/work/payment-worker
+  personal:
+    - ~/personal/* # every directory in it
 ```
 
 Notes:
@@ -219,7 +279,10 @@ Notes:
 - Invalid regex rules are ignored safely.
 - System and tool directories, such as `~/Library`, `.cache`, `.cargo`, `.vscode` and cloud-sync folders, are always skipped. To scan one, make it (or a directory inside it) a root.
 - Linked worktrees and jj workspaces are always listed. Batch actions include them.
-- The dashboard creates this file if it is missing; other commands only read it.
+- The dashboard creates this file if it is missing; other commands only read it. A file given with `-config` must exist; create it with `git-scope -config <path> init`.
+- Paths may use `~` and variables such as `$HOME`. A variable that isn't set is an error.
+- If a root is missing, for example on a disk that isn't mounted, reports print a warning and commands that act refuse to run.
+- Every path or pattern of a group must match a directory, so that a typo doesn't leave a repo out.
 - `standup` checks recent commits across all local branches by default; add `--current-branch` to limit to current branch only.
 - `standup` supports `--author "<name>"` to filter commit output to a specific contributor.
 - Use `Ctrl+P` (Command Palette) and run `Standup (..., all branches)` by default, or choose `current branch` variants.
@@ -246,11 +309,13 @@ I built `git-scope` to solve the **"Multi-Repo Blindness"** problem. It gives me
 
 ## 🗺️ Roadmap
 
-  - [x] In-app workspace switching with Tab completion
-  - [x] Symlink resolution for devcontainers/Codespaces
-  - [x] Background file watcher (real-time updates)
-  - [x] Quick actions (`pull --rebase`, `switch`, `create branch`, `merge --no-ff`, `fetch`, `push`)
-  - [x] jj (Jujutsu) support
+Ideas for what comes next:
+
+  - [ ] Overview of a branch across repositories
+  - [ ] Optional pull request and CI status from GitHub and GitLab, off by default
+  - [ ] Animated demo in this README
+
+What is done is in the [changelog](CHANGELOG.md).
 
 ## ❓ FAQ
 

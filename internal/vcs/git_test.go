@@ -2,6 +2,7 @@ package vcs
 
 import (
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -41,7 +42,7 @@ func TestParseGitStatus(t *testing.T) {
 		Commit: "abc", Branch: "feature/x", Upstream: "origin/feature/x", Ahead: 3, Behind: 7, Stashes: 2,
 		Staged: 2, Unstaged: 2, Conflicts: 1, Untracked: 1, IsDirty: true,
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got  %+v\nwant %+v", got, want)
 	}
 }

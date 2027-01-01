@@ -35,3 +35,11 @@ editor: code
 # Pinned repos shown in the bookmarks screen.
 # bookmarks:
 #   - ~/code/git-scope
+
+# Named groups of repositories, for example for: git-scope fetch --group payments
+# groups:
+#   payments:
+#     - ~/work/payment-api
+#     - ~/work/payment-worker
+#   personal:
+#     - ~/personal/*

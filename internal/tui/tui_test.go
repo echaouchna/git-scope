@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +119,29 @@ func TestFilters(t *testing.T) {
 	}
 }
 
+var longDetails = vcs.Details{
+	Files:   slices.Repeat([]string{" M " + strings.Repeat("directory/", 20) + "file"}, 50),
+	Commits: slices.Repeat([]vcs.Commit{{ID: "abcdef12", Subject: strings.Repeat("subject ", 30), Time: time.Now()}}, 10),
+}
+
+func selectedPath(m Model) string { return m.GetSelectedRepo().Path }
+
+// blocked shows an action that can't run in most of its targets.
+func blocked(t *testing.T, m Model) Model {
+	t.Helper()
+	m = send(t, m, tea.KeyPressMsg{Code: 'a', Mod: tea.ModCtrl})
+	m = press(t, m, "a", "enter")
+	var steps []vcs.Step
+	for i, repo := range m.repos {
+		step := vcs.Step{Repo: repo}
+		if i > 0 {
+			step.Skip = strings.Repeat("a long reason ", 10)
+		}
+		steps = append(steps, step)
+	}
+	return send(t, m, gitActionPlanMsg{id: m.action.planID, steps: steps})
+}
+
 func TestLayoutFitsEverySize(t *testing.T) {
 	var repos []model.Repo
 	for i := range 60 {
@@ -129,10 +153,14 @@ func TestLayoutFitsEverySize(t *testing.T) {
 	}
 	for _, size := range [][2]int{{200, 60}, {120, 40}, {80, 24}, {60, 24}} {
 		m := ready(t, size[0], size[1], repos...)
+		picking := m
+		picking.pick.active, picking.workspace.group = true, "payments"
 		for name, m := range map[string]Model{
 			"home": m, "search": press(t, m, "/", "repo"), "bookmarks": press(t, m, "b", "B"),
 			"actions": press(t, m, "a"), "branch": press(t, m, "a", "2"), "open": press(t, m, "enter"), "palette": press(t, m, "ctrl+p"),
 			"shortcuts": press(t, m, "?"), "workspace": press(t, m, "w"),
+			"details": send(t, press(t, m, "d"), detailsLoadedMsg{path: selectedPath(m), data: longDetails}),
+			"plan":    blocked(t, m), "pick": picking,
 		} {
 			out := m.View().Content
 			if w := lipgloss.Width(out); w > size[0] {
@@ -433,18 +461,10 @@ func TestPollingFallback(t *testing.T) {
 
 func TestEscDuringActionReleasesUIImmediately(t *testing.T) {
 	m := ready(t, 100, 40, repo("a", model.RepoStatus{}))
-	cancelled := false
 	m = press(t, m, "a", "5", "enter")
-	runner := &gitActionRunner{results: make(chan gitActionRepoDoneMsg), cancel: func() { cancelled = true }, id: m.action.runID}
-	m = send(t, m, gitActionRunnerStartedMsg{runner: runner})
-	m = press(t, m, "esc")
-	if !cancelled || m.action.run.active || !strings.Contains(m.statusMsg, "cancelled") {
-		t.Fatalf("cancelled=%v running=%v status=%q", cancelled, m.action.run.active, m.statusMsg)
-	}
-	// A runner that starts after its run was cancelled is stopped as well.
-	cancelled = false
-	if send(t, m, gitActionRunnerStartedMsg{runner: runner}); !cancelled {
-		t.Fatal("late runner was not cancelled")
+	runner := m.action.run.runner
+	if m = press(t, m, "esc"); runner.ctx.Err() == nil || m.action.run.active || !strings.Contains(m.statusMsg, "cancelled") {
+		t.Fatalf("running=%v status=%q", m.action.run.active, m.statusMsg)
 	}
 }
 

@@ -3,8 +3,10 @@ package scan
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -47,18 +49,66 @@ type Options struct {
 // Repos finds the repositories under the roots and reads their status. The
 // result is sorted by path and has no duplicates, even if roots overlap.
 func Repos(opts Options) []model.Repo {
-	matcher := ignore.New(opts.Ignore...)
 	var mu sync.Mutex
-	seen := map[string]bool{} // roots may overlap
 	repos := []model.Repo{}
 	slots := make(chan struct{}, maxWorkers())
 
+	vcs.LoadUnpushed()
+	var wg sync.WaitGroup
+	roots := discover(opts, func(dir string, info vcs.Info) {
+		// Read statuses while the walk goes on.
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			repo := withStatus(model.Repo{Name: filepath.Base(dir), Path: dir, VCS: info.VCS, Worktree: info.Worktree})
+			mu.Lock()
+			defer mu.Unlock()
+			repos = append(repos, repo)
+		})
+	})
+	wg.Go(func() { _ = dirwalk.Save(roots...) }) // it only makes the next scan faster
+	wg.Wait()
+	vcs.SaveUnpushed()
+	sort.Slice(repos, func(i, j int) bool { return repos[i].Path < repos[j].Path })
+	return repos
+}
+
+// UnreadableRoots returns the roots that can't be scanned, for example because
+// they don't exist or are on a disk that isn't mounted.
+func UnreadableRoots(roots []string) []string {
+	var bad []string
+	for _, root := range roots {
+		f, err := os.Open(paths.Resolve(root))
+		if err == nil {
+			_, err = f.ReadDir(1)
+			_ = f.Close()
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			bad = append(bad, root)
+		}
+	}
+	return bad
+}
+
+// Find returns the paths that Repos would, without reading any status.
+func Find(opts Options) []string {
+	var found []string
+	discover(opts, func(dir string, _ vcs.Info) { found = append(found, dir) })
+	sort.Strings(found)
+	return found
+}
+
+// discover calls onRepo once for each repository, one at a time. It returns the
+// roots with symlinks resolved.
+func discover(opts Options, onRepo func(dir string, info vcs.Info)) []string {
+	matcher := ignore.New(opts.Ignore...)
+	var mu sync.Mutex
+	seen := map[string]bool{} // roots may overlap
 	roots := make([]string, len(opts.Roots))
 	for i, root := range opts.Roots {
 		roots[i] = paths.Resolve(root)
 	}
-
-	var walks, wg sync.WaitGroup
+	var walks sync.WaitGroup
 	for _, root := range roots {
 		walks.Go(func() {
 			dirwalk.Load(root)
@@ -73,23 +123,12 @@ func Repos(opts Options) []model.Repo {
 					return
 				}
 				seen[dir] = true
-				// Read statuses while the walk goes on.
-				wg.Go(func() {
-					slots <- struct{}{}
-					defer func() { <-slots }()
-					repo := withStatus(model.Repo{Name: filepath.Base(dir), Path: dir, VCS: info.VCS, Worktree: info.Worktree})
-					mu.Lock()
-					defer mu.Unlock()
-					repos = append(repos, repo)
-				})
+				onRepo(dir, info)
 			})
 		})
 	}
 	walks.Wait()
-	wg.Go(func() { _ = dirwalk.Save(roots...) }) // it only makes the next scan faster
-	wg.Wait()
-	sort.Slice(repos, func(i, j int) bool { return repos[i].Path < repos[j].Path })
-	return repos
+	return roots
 }
 
 func withStatus(repo model.Repo) model.Repo {

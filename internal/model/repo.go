@@ -17,19 +17,29 @@ type RepoStatus struct {
 	// ChangeID is the short jj change ID of the working-copy commit.
 	ChangeID string `json:"change_id,omitempty"`
 	Upstream string `json:"upstream,omitempty"`
-	Ahead    int    `json:"ahead"`
-	Behind   int    `json:"behind"`
-	Staged   int    `json:"staged"`
+	// UpstreamGone means that Upstream was deleted, or not pushed yet.
+	UpstreamGone bool `json:"upstream_gone,omitempty"`
+	// Ahead counts commits to push. Without an upstream, these are the commits
+	// that are on no remote, provided there is one.
+	Ahead  int `json:"ahead"`
+	Behind int `json:"behind"`
+	Staged int `json:"staged"`
 	// Unstaged counts modified files. In jj, which has no index, it counts
 	// every file changed in the working-copy commit.
 	Unstaged  int `json:"unstaged"`
 	Untracked int `json:"untracked"`
 	Conflicts int `json:"conflicts"`
 	Stashes   int `json:"stashes"`
+	// UnpushedBranches are other branches with commits that are on no remote.
+	UnpushedBranches []string `json:"unpushed_branches,omitempty"`
+	// StaleBranches are the same, but their upstream was deleted. They were
+	// probably merged, so they need no attention.
+	StaleBranches []string `json:"stale_branches,omitempty"`
 	// Operation is an unfinished operation such as "rebase" or "merge".
 	Operation  string    `json:"operation,omitempty"`
 	Commit     string    `json:"commit,omitempty"` // checked-out git commit
 	LastCommit time.Time `json:"last_commit"`
+	LastFetch  time.Time `json:"last_fetch,omitzero"` // git only
 	IsDirty    bool      `json:"is_dirty"`
 	ScanError  string    `json:"scan_error,omitempty"`
 }
@@ -64,11 +74,16 @@ func (s RepoStatus) Severity() Severity {
 		return SeverityConflict
 	case s.IsDirty:
 		return SeverityDirty
-	case s.Ahead > 0 || s.Behind > 0:
+	case s.HasUnpushed() || s.Behind > 0:
 		return SeverityOutOfSync
 	default:
 		return SeverityClean
 	}
+}
+
+// HasUnpushed reports whether any branch has commits to push.
+func (s RepoStatus) HasUnpushed() bool {
+	return s.Ahead > 0 || len(s.UnpushedBranches) > 0
 }
 
 // NeedsAttention reports whether anything is pending in the repository.

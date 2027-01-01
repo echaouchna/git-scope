@@ -153,14 +153,18 @@ func Branches(repo model.Repo) ([]string, error) {
 // LogOptions selects commits for Log and Authors.
 type LogOptions struct {
 	// Since is a date both tools understand, such as "3 days ago".
-	Since       string
+	Since string
+	// AllBranches selects all local branches, not just the checked-out one.
 	AllBranches bool
-	Author      string
-	Limit       int
+	// Detached means that HEAD is on no branch, and has to be added to them.
+	Detached bool
+	Author   string
+	Limit    int
 }
 
 // Log returns commits formatted as "<id> <author> | <subject>".
 func Log(repo model.Repo, opts LogOptions) ([]string, error) {
+	opts.Detached = repo.Status.Branch == detachedHead
 	if repo.VCS == model.JJ {
 		return jjLog(repo.Path, opts, jjLogTemplate)
 	}
@@ -169,6 +173,7 @@ func Log(repo model.Repo, opts LogOptions) ([]string, error) {
 
 // Authors returns the author of each selected commit, with repetitions.
 func Authors(repo model.Repo, opts LogOptions) ([]string, error) {
+	opts.Detached = repo.Status.Branch == detachedHead
 	if repo.VCS == model.JJ {
 		return jjLog(repo.Path, opts, jjAuthorTemplate)
 	}
@@ -189,7 +194,7 @@ func query(dir, name string, args ...string) (stdout, stderr string, err error) 
 	cmd.Dir = dir
 	// Skip optional locks so background refreshes never get in the way of the
 	// user's own git commands.
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	cmd.Env = Env(dir, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	cmd.WaitDelay = time.Second
 	isolateProcess(cmd)
 

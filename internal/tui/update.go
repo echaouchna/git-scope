@@ -40,6 +40,8 @@ func (m Model) handleMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.handleScanMsgs,
 		m.handleWatchMsgs,
 		m.handlePanelDataMsgs,
+		m.handleDetailsMsgs,
+		m.handleDiscoveryMsgs,
 		m.handleGitActionProgressMsgs,
 	} {
 		if updated, cmd, handled := handle(msg); handled {
@@ -98,7 +100,8 @@ func (m *Model) focusedInput() *textinput.Model {
 	case StateActionLogs:
 		return &m.logs.input
 	case StateGitAction:
-		if m.action.kind.NeedsBranch() && !m.action.run.active {
+		// The plan hides the field while it waits for an answer.
+		if m.action.kind.NeedsBranch() && !m.action.run.active && m.action.plan == nil {
 			return &m.action.input
 		}
 	}
@@ -125,6 +128,7 @@ func (m *Model) inputChanged() {
 	case StateActionLogs:
 		m.actionLogsFilterChanged()
 	case StateGitAction:
+		m.discardPlan()
 		m.refreshBranchMatches()
 	}
 }
@@ -138,11 +142,15 @@ func (m Model) handleScanMsgs(msg tea.Msg) (Model, tea.Cmd, bool) {
 		return m, nil, true
 	}
 	loading := m.state == StateLoading
+	var focus tea.Cmd
 	m.repos = done.repos
 	m.syncSelectionsWithRepos()
 	if loading {
 		m.state = m.homeState()
 		m.resetPage()
+		if m.pick.active {
+			focus = m.enterSearchMode()
+		}
 		m.updateTable()
 	} else {
 		m.refreshTable()
@@ -152,17 +160,19 @@ func (m Model) handleScanMsgs(msg tea.Msg) (Model, tea.Cmd, bool) {
 		// Show the last known state at once, then replace it with a fresh scan.
 		m.scan.announce = true
 		m.statusMsg = fmt.Sprintf("Loaded %d repos from cache, refreshing...", len(done.repos))
-		return m, m.startScan(false), true
+		return m, tea.Batch(m.startScan(false), focus), true
 	}
 	if loading || m.scan.announce {
 		m.announceScan()
+	} else if m.scan.found > 0 {
+		m.statusMsg = fmt.Sprintf("✓ Found %d new repos", m.scan.found)
 	}
-	m.scan.announce = false
+	m.scan.announce, m.scan.found = false, 0
 	if done.warning != "" {
 		m.statusMsg = "⚠ " + done.warning
 		logNonFatal("scan", done.warning)
 	}
-	return m, m.startWatching(), true
+	return m, tea.Batch(m.startWatching(), m.discoverLater(discoverEvery), focus), true
 }
 
 func (m *Model) announceScan() {
@@ -214,7 +224,7 @@ func (m Model) handlePanelDataMsgs(msg tea.Msg) (Model, tea.Cmd, bool) {
 		}
 		return m, nil, true
 	case commonBranchesLoadedMsg:
-		if msg.action != m.action.kind || m.state != StateGitAction {
+		if msg.action != m.action.kind || !m.action.loadingBranches {
 			return m, nil, true
 		}
 		m.action.loadingBranches = false
@@ -259,6 +269,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleCommandPaletteMode(msg)
 	case StateActionLogs:
 		return m.handleActionLogsMode(msg)
+	case StateDetails:
+		return m.handleDetailsMode(msg)
 	default:
 		return m.handleHomeKey(msg)
 	}
@@ -267,7 +279,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // homeCommands maps keys on the main and bookmarks screens to commands, which
 // the command palette offers too.
 var homeCommands = map[string]string{
-	"enter": "open_repo", "space": "select", "ctrl+a": "select_all",
+	"enter": "open_repo", "d": "details", "space": "select", "ctrl+a": "select_all",
 	"r": "rescan", "f": "filter", "s": "sort", "c": "clear",
 	"b": "toggle_bookmark", "B": "bookmarks",
 	"a": "actions", "l": "action_logs", "w": "workspace",
@@ -290,9 +302,18 @@ func (m Model) handleHomeKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.statusMsg = "Back to all repositories"
 		return m, nil
 	}
+	if m.pick.active && (key == "enter" || key == "esc") {
+		return m.finishPick(key == "enter")
+	}
 	if command, ok := homeCommands[key]; ok {
 		return m.runCommand(command)
 	}
+	return m.moveInTable(msg)
+}
+
+// moveInTable handles sorting and moving, which continues across pages.
+func (m Model) moveInTable(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
 	switch key {
 	case "1", "2", "3", "4":
 		m.setSort(SortMode(key[0] - '1'))
@@ -370,6 +391,8 @@ func (m *Model) toggleBookmark() {
 func (m Model) handleSearchMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	input := m.focusedInput()
 	switch msg.String() {
+	case "up", "down":
+		return m.moveInTable(msg)
 	case "esc":
 		// Go back to the search that was active before.
 		input.SetValue(m.search.previous)
@@ -378,6 +401,9 @@ func (m Model) handleSearchMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.state = m.homeState()
 		return m, nil
 	case "enter":
+		if m.pick.active {
+			return m.finishPick(true)
+		}
 		input.Blur()
 		m.state = m.homeState()
 		m.statusMsg = "Search cleared"
@@ -392,7 +418,7 @@ func (m Model) handleSearchMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-func (m Model) enterSearchMode() (tea.Model, tea.Cmd) {
+func (m *Model) enterSearchMode() tea.Cmd {
 	m.search.previous = m.activeSearchQuery()
 	m.state = StateSearching
 	if m.bookmarks.open {
@@ -401,7 +427,7 @@ func (m Model) enterSearchMode() (tea.Model, tea.Cmd) {
 	input := m.focusedInput()
 	input.SetValue(m.search.previous)
 	input.CursorEnd()
-	return m, input.Focus()
+	return input.Focus()
 }
 
 func (m Model) enterWorkspaceMode() (tea.Model, tea.Cmd) {
@@ -425,7 +451,7 @@ func (m Model) handleWorkspaceSwitchMode(msg tea.KeyPressMsg) (tea.Model, tea.Cm
 			return m, nil
 		}
 		m.workspace.input.Blur()
-		m.workspace.active = path
+		m.workspace.active, m.workspace.roots, m.workspace.group = path, []string{path}, ""
 		m.workspace.switching = true
 		return m.rescan()
 	case "tab":
@@ -437,6 +463,29 @@ func (m Model) handleWorkspaceSwitchMode(msg tea.KeyPressMsg) (tea.Model, tea.Cm
 	m.workspace.input, cmd = m.workspace.input.Update(msg)
 	m.inputChanged()
 	return m, cmd
+}
+
+// switchToGroup shows the repositories of a configured group.
+func (m Model) switchToGroup(name string) (tea.Model, tea.Cmd) {
+	roots, err := m.cfg.GroupRoots(name)
+	if err != nil {
+		m.statusMsg = "⚠ " + err.Error()
+		return m, nil
+	}
+	m.workspace.active, m.workspace.roots, m.workspace.group = "group "+name, roots, name
+	m.workspace.switching = true
+	return m.rescan()
+}
+
+// finishPick ends "git-scope pick", with the highlighted repository or none.
+func (m Model) finishPick(choose bool) (tea.Model, tea.Cmd) {
+	if repo := m.GetSelectedRepo(); choose {
+		if repo == nil {
+			return m, nil
+		}
+		m.pick.path = repo.Path
+	}
+	return m.quit()
 }
 
 // rescan shows the loading screen and scans the current workspace.

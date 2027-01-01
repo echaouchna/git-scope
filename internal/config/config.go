@@ -45,6 +45,14 @@ editor: code
 # List git submodules as separate repositories (default: false)
 # includeSubmodules: true
 
+# Named groups of repositories, for example for: git-scope fetch --group payments
+# groups:
+#   payments:
+#     - ~/work/payment-api
+#     - ~/work/payment-worker
+#   personal:
+#     - ~/personal/*
+
 # Pinned repos shown in the bookmarks screen.
 # bookmarks:
 #   - ~/code/git-scope
@@ -57,7 +65,9 @@ type Config struct {
 	Editor            string   `yaml:"editor"`
 	IncludeSubmodules bool     `yaml:"includeSubmodules,omitempty"`
 	Bookmarks         []string `yaml:"bookmarks,omitempty"`
-	ConfigPath        string   `yaml:"-"`
+	// Groups are named lists of directories or patterns; see GroupRoots.
+	Groups     map[string][]string `yaml:"groups,omitempty"`
+	ConfigPath string              `yaml:"-"`
 }
 
 // ScanOptions returns the settings that decide which repositories are found.
@@ -106,10 +116,18 @@ func Load(path string) (*Config, error) {
 	cfg.ConfigPath = path
 
 	for i, root := range cfg.Roots {
-		cfg.Roots[i] = resolvePath(root)
+		expanded, err := expandVariables(root)
+		if err != nil {
+			return nil, fmt.Errorf("roots in %s: %w", path, err)
+		}
+		cfg.Roots[i] = paths.Resolve(expanded)
 	}
+	// Repositories are compared by path, so bookmarks must be spelled like them.
 	for i, bookmark := range cfg.Bookmarks {
-		cfg.Bookmarks[i] = resolvePath(bookmark)
+		// One that can't be expanded matches nothing, but is kept in the file.
+		if expanded, err := expandVariables(bookmark); err == nil {
+			cfg.Bookmarks[i] = paths.Resolve(expanded)
+		}
 	}
 
 	return cfg, nil
@@ -127,12 +145,6 @@ func EnsureConfigFile(path string) (created bool, err error) {
 	}
 
 	return true, nil
-}
-
-// resolvePath expands variables and ~, and resolves symlinks. Repositories are
-// compared by path, so roots and bookmarks must be spelled the same way.
-func resolvePath(path string) string {
-	return paths.Resolve(os.ExpandEnv(path))
 }
 
 // ConfigExists checks if a config file exists at the given path

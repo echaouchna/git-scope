@@ -59,6 +59,7 @@ type RepoWatcher struct {
 	changed map[string]bool
 	repos   map[string]bool // paths of all repositories
 	partly  map[string]bool // repositories with directories that are not watched
+	meta    []string        // directories that git and jj keep their files in
 }
 
 // NewRepoWatcher starts watching the given repositories.
@@ -169,13 +170,17 @@ func (rw *RepoWatcher) fail(err error) {
 }
 
 // canAffectStatus filters out events that never change a status.
-func canAffectStatus(event fsnotify.Event) bool {
+func (rw *RepoWatcher) canAffectStatus(event fsnotify.Event) bool {
 	const relevant = fsnotify.Write | fsnotify.Create | fsnotify.Remove | fsnotify.Rename
 	if event.Op&relevant == 0 {
 		return false
 	}
-	// Lock files come and go with every command; the real change follows.
-	if name := filepath.Base(event.Name); name == ".git" || name == ".jj" || strings.HasSuffix(name, ".lock") {
+	if name := filepath.Base(event.Name); name == ".git" || name == ".jj" {
+		return false
+	}
+	// git's lock files come and go with every command; the real change follows.
+	// In a working tree, files such as Cargo.lock are like any other.
+	if strings.HasSuffix(event.Name, ".lock") && rw.isMetadata(event.Name) {
 		return false
 	}
 	// Windows also reports the directory that something changed in. It has its
@@ -188,9 +193,28 @@ func canAffectStatus(event fsnotify.Event) bool {
 	return true
 }
 
+func (rw *RepoWatcher) isMetadata(path string) bool {
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	return slices.ContainsFunc(rw.meta, func(dir string) bool {
+		return strings.HasPrefix(path, dir+string(filepath.Separator))
+	})
+}
+
+// addMeta remembers directories that belong to git or jj.
+func (rw *RepoWatcher) addMeta(dirs ...string) {
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	for _, dir := range dirs {
+		if !slices.Contains(rw.meta, dir) {
+			rw.meta = append(rw.meta, dir)
+		}
+	}
+}
+
 // handle records an event and reports whether it can affect a status.
 func (rw *RepoWatcher) handle(event fsnotify.Event) bool {
-	if !canAffectStatus(event) {
+	if !rw.canAffectStatus(event) {
 		return false
 	}
 
@@ -299,6 +323,7 @@ func (rw *RepoWatcher) addMetadata(repo model.Repo) error {
 	if gitDir, ok := vcs.GitDir(repo.Path); ok {
 		// Watch HEAD, the index and refs, but not the object store.
 		common := vcs.GitCommonDir(gitDir)
+		rw.addMeta(gitDir, common)
 		if err := errors.Join(rw.addDir(gitDir, repo.Path, 0), rw.addDir(common, repo.Path, 0)); err != nil {
 			return err
 		}
@@ -310,6 +335,7 @@ func (rw *RepoWatcher) addMetadata(repo model.Repo) error {
 	}
 	if repo.VCS == model.JJ {
 		if repoDir, ok := vcs.JJRepoDir(repo.Path); ok {
+			rw.addMeta(repoDir)
 			return rw.addDir(filepath.Join(repoDir, "op_heads", "heads"), repo.Path, 0)
 		}
 	}

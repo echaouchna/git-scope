@@ -13,18 +13,19 @@ import (
 	"github.com/echaouchna/git-scope/internal/standup"
 )
 
-func runStatus(args []string, configPath string) error {
+func runStatus(args []string, sel selection) error {
 	fs := newFlags("status")
+	sel.addFlags(fs)
 	all := fs.Bool("all", false, "")
 	dirs, err := parseMixed(fs, args)
 	if err != nil {
 		return err
 	}
-	cfg, err := loadConfig(configPath, dirs)
+	repos, err := sel.repos(dirs)
 	if err != nil {
 		return err
 	}
-	return printStatus(os.Stdout, scan.Repos(cfg.ScanOptions()), *all)
+	return printStatus(os.Stdout, repos, *all)
 }
 
 func printStatus(w io.Writer, repos []model.Repo, all bool) error {
@@ -37,6 +38,9 @@ func printStatus(w io.Writer, repos []model.Repo, all bool) error {
 			continue
 		}
 		detail := strings.Join(strings.Fields(r.Status.SyncLabel()+" "+r.Status.ChangesLabel()), " ")
+		if branches := r.Status.UnpushedBranches; len(branches) > 0 {
+			detail += " (unpushed: " + strings.Join(branches, ", ") + ")"
+		}
 		if r.Status.ScanError != "" {
 			detail = r.Status.ScanError
 		}
@@ -50,15 +54,30 @@ func printStatus(w io.Writer, repos []model.Repo, all bool) error {
 }
 
 // parseStandupArgs reads "[period] [directories...]" and the options.
-func parseStandupArgs(args []string) (standup.Options, []string, error) {
-	opts := standup.Options{Since: "24h"}
+type standupArgs struct {
+	standup.Options
+	dirs   []string
+	format string
+}
+
+func parseStandupArgs(args []string, sel *selection) (standupArgs, error) {
+	opts := standupArgs{Options: standup.Options{Since: "24h"}}
 	fs := newFlags("standup")
+	sel.addFlags(fs)
+	fs.StringVar(&opts.format, "format", "text", "")
 	current := fs.Bool("current-branch", false, "")
 	_ = fs.Bool("all-branches", true, "")
 	fs.StringVar(&opts.Author, "author", "", "")
 	dirs, err := parseMixed(fs, args)
 	if err != nil {
-		return opts, nil, err
+		return opts, err
+	}
+	switch opts.format {
+	case "text":
+		opts.Limit = standup.DefaultLimit
+	case "markdown", "json":
+	default:
+		return opts, fmt.Errorf("unknown format %q; use text, markdown or json", opts.format)
 	}
 	opts.AllBranches = !*current
 	opts.Author = strings.TrimSpace(opts.Author)
@@ -68,19 +87,26 @@ func parseStandupArgs(args []string) (standup.Options, []string, error) {
 			opts.Since, dirs = dirs[0], dirs[1:]
 		}
 	}
-	return opts, dirs, nil
+	opts.dirs = dirs
+	return opts, nil
 }
 
-func runStandup(args []string, configPath string) error {
-	opts, dirs, err := parseStandupArgs(args)
+func runStandup(args []string, sel selection) error {
+	parsed, err := parseStandupArgs(args, &sel)
 	if err != nil {
 		return err
 	}
-	cfg, err := loadConfig(configPath, dirs)
+	opts := parsed.Options
+	repos, err := sel.repos(parsed.dirs)
 	if err != nil {
 		return err
 	}
-	repos := scan.Repos(cfg.ScanOptions())
+	switch parsed.format {
+	case "markdown":
+		return standup.WriteMarkdown(os.Stdout, opts, standup.Collect(repos, opts))
+	case "json":
+		return standup.WriteJSON(os.Stdout, opts, standup.Collect(repos, opts))
+	}
 	if len(repos) == 0 {
 		fmt.Println("No repositories found.")
 		return nil

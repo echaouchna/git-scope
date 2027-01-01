@@ -20,45 +20,71 @@ func TestParseStandupArgs(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
-	opts, dirs, err := parseStandupArgs(nil)
-	if err != nil || opts.Since != "24h" || !opts.AllBranches || len(dirs) != 0 {
-		t.Fatalf("defaults: %+v %v %v", opts, dirs, err)
+	opts, err := parseStandupArgs(nil, &selection{})
+	if err != nil || opts.Since != "24h" || !opts.AllBranches || len(opts.dirs) != 0 {
+		t.Fatalf("defaults: %+v %v %v", opts, opts.dirs, err)
 	}
-	opts, dirs, err = parseStandupArgs([]string{"3d", "--current-branch", dir, "--author", "Jane Doe"})
-	if err != nil || opts.Since != "3d" || opts.AllBranches || opts.Author != "Jane Doe" || len(dirs) != 1 {
-		t.Fatalf("mixed: %+v %v %v", opts, dirs, err)
+	opts, err = parseStandupArgs([]string{"3d", "--current-branch", dir, "--author", "Jane Doe"}, &selection{})
+	if err != nil || opts.Since != "3d" || opts.AllBranches || opts.Author != "Jane Doe" || len(opts.dirs) != 1 {
+		t.Fatalf("mixed: %+v %v %v", opts, opts.dirs, err)
 	}
-	opts, dirs, err = parseStandupArgs([]string{dir})
-	if err != nil || opts.Since != "24h" || len(dirs) != 1 {
-		t.Fatalf("directory only: %+v %v %v", opts, dirs, err)
+	opts, err = parseStandupArgs([]string{dir}, &selection{})
+	if err != nil || opts.Since != "24h" || len(opts.dirs) != 1 {
+		t.Fatalf("directory only: %+v %v %v", opts, opts.dirs, err)
 	}
 }
 
 func TestParseBatchArgs(t *testing.T) {
 	t.Parallel()
-	b, err := parseBatchArgs(vcs.Switch, []string{"main", "--dry-run", "-j", "3", "/dir"})
+	b, err := parseBatchArgs(vcs.Switch, []string{"main", "--dry-run", "-j", "3", "/dir"}, &selection{})
 	if err != nil || b.Branch != "main" || !b.dryRun || b.yes || b.Workers != 3 || len(b.dirs) != 1 {
 		t.Fatalf("got %+v, %v", b, err)
 	}
-	if b, err := parseBatchArgs(vcs.Fetch, []string{"/dir", "-y"}); err != nil || !b.yes || len(b.dirs) != 1 {
+	if b, err := parseBatchArgs(vcs.Fetch, []string{"/dir", "-y"}, &selection{}); err != nil || !b.yes || len(b.dirs) != 1 {
 		t.Fatalf("got %+v, %v", b, err)
 	}
-	if _, err := parseBatchArgs(vcs.Switch, nil); err == nil {
+	if _, err := parseBatchArgs(vcs.Switch, nil, &selection{}); err == nil {
 		t.Fatal("switch without a branch should fail")
 	}
 }
 
-func TestLoadConfigRejectsUnknownDirectory(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "config.yml")
-	if _, err := loadConfig(path, []string{"stauts"}); err == nil || !strings.Contains(err.Error(), "stauts") {
-		t.Fatalf("a mistyped command should be reported, got %v", err)
+func TestLoadRejectsWhatWouldChangeTheTargets(t *testing.T) {
+	testrepo.Setup(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yml")
+	load := func(config string, sel selection, dirs ...string) error {
+		t.Helper()
+		if config != "" {
+			testrepo.Write(t, path, config)
+		}
+		_, err := sel.load(dirs)
+		return err
 	}
-	if _, err := loadConfig(path, nil); err != nil {
-		t.Fatal(err)
+	if err := load("", selection{}); err != nil {
+		t.Fatalf("no config file at the default path is fine, got %v", err)
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
+	if _, err := os.Stat(paths.ConfigFile()); !os.IsNotExist(err) {
 		t.Fatal("reading must not create a config file")
+	}
+	groups := "groups:\n  one: ['" + filepath.ToSlash(dir) + "']\n"
+	for want, err := range map[string]error{
+		"stauts":                load("", selection{}, "stauts"), // a mistyped command
+		"argument is empty":     load("", selection{}, ""),
+		"no config file":        load("", selection{configPath: path}),
+		"$GIT_SCOPE_UNSET":      load("roots: ['$GIT_SCOPE_UNSET/code']", selection{configPath: path}),
+		"empty":                 load("roots: ['']", selection{configPath: path}),
+		"unknown group":         load(groups, selection{configPath: path, group: "two"}),
+		"either --group or dir": load(groups, selection{configPath: path, group: "one"}, dir),
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("got %v, want an error with %q", err, want)
+		}
+	}
+	if err := load(groups, selection{configPath: path, group: "one"}); err != nil {
+		t.Error(err)
+	}
+	if _, err := parseBatchArgs(vcs.Push, []string{"--group", ""}, &selection{}); err == nil {
+		t.Error("an empty group must not mean every repository")
 	}
 }
 
@@ -81,12 +107,14 @@ func TestBatchAndStatusOutput(t *testing.T) {
 	opts := vcs.BatchOptions{Action: vcs.Switch, Branch: "topic"}
 
 	var out bytes.Buffer
-	if err := printPlan(&out, repos, opts); err != nil || strings.Count(out.String(), "git switch topic") != 2 {
-		t.Fatalf("plan: %v\n%s", err, out.String())
+	plan := vcs.Plan(repos, opts)
+	printPlan(&out, plan)
+	if got := out.String(); strings.Count(got, "git switch topic") != 1 || !strings.Contains(got, "SKIP: it has no branch topic") {
+		t.Fatalf("plan:\n%s", got)
 	}
 	out.Reset()
-	err := executeBatch(context.Background(), &out, repos, opts)
-	if err == nil || !strings.Contains(out.String(), "1 ok, 1 failed, 0 not run") {
+	err := executeBatch(context.Background(), &out, plan, opts)
+	if err == nil || !strings.Contains(out.String(), "1 ok, 0 failed, 1 skipped, 0 not run") {
 		t.Fatalf("batch: %v\n%s", err, out.String())
 	}
 
@@ -119,5 +147,38 @@ func TestInitUsesTheGivenConfigPath(t *testing.T) {
 	}
 	if _, err := os.Stat(paths.ConfigFile()); !os.IsNotExist(err) {
 		t.Fatal("init also wrote the default config file")
+	}
+}
+
+func TestMissingRoots(t *testing.T) {
+	testrepo.Setup(t)
+	dir := testrepo.Dir(t)
+	testrepo.Git(t, filepath.Join(dir, "a"))
+	path := filepath.Join(dir, "config.yml")
+	testrepo.Write(t, path, "roots: ['"+filepath.ToSlash(dir)+"/a', '"+filepath.ToSlash(dir)+"/gone']\n")
+	sel := selection{configPath: path}
+	if repos, err := sel.repos(nil); err != nil || len(repos) != 1 {
+		t.Errorf("a report should show the rest: %v, %v", repos, err)
+	}
+	if repos, err := sel.reposToChange(nil); err == nil || !strings.Contains(err.Error(), "gone") || repos != nil {
+		t.Errorf("an action should not run on the rest: %v, %v", repos, err)
+	}
+	if _, err := (&selection{filter: "branch:"}).reposToChange([]string{dir}); err == nil {
+		t.Error("a filter without a value must not select everything")
+	}
+}
+
+func TestDashboardKeepsTheConfiguredRoots(t *testing.T) {
+	testrepo.Setup(t)
+	dir := filepath.ToSlash(testrepo.Dir(t))
+	testrepo.Write(t, filepath.Join(dir, "work", "x"), "")
+	path := filepath.Join(dir, "config.yml")
+	testrepo.Write(t, path, "roots: ['"+dir+"']\ngroups: {work: ['"+dir+"/work'], typo: ['"+dir+"/wrok']}\n")
+	cfg, err := (&selection{configPath: path, group: "work"}).loadForDashboard("tui", nil)
+	if err != nil || filepath.ToSlash(cfg.Roots[0]) != dir {
+		t.Errorf("roots = %+v, %v", cfg, err)
+	}
+	if _, err := (&selection{configPath: path, group: "typo"}).loadForDashboard("tui", nil); err == nil {
+		t.Error("a broken group should be reported")
 	}
 }

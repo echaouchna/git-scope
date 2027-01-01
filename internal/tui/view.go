@@ -3,12 +3,12 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/echaouchna/git-scope/internal/app"
 	"github.com/echaouchna/git-scope/internal/model"
-	"github.com/echaouchna/git-scope/internal/workspace"
 )
 
 // View renders the TUI
@@ -85,6 +85,8 @@ func (m Model) renderContent() string {
 		b.WriteString(m.renderCommandPaletteModal())
 	case StateActionLogs:
 		b.WriteString(m.renderActionLogsModal())
+	case StateDetails:
+		b.WriteString(m.renderDetailsModal())
 	}
 
 	return b.String()
@@ -105,9 +107,11 @@ func (m Model) renderLoading() string {
 
 	// Show workspace path if switching, otherwise show config roots
 	if m.workspace.active != "" {
-		b.WriteString(pathBulletStyle.Render("  → "))
-		b.WriteString(pathStyle.Render(m.workspace.active))
-		b.WriteString("\n")
+		for _, root := range m.workspace.roots {
+			b.WriteString(pathBulletStyle.Render("  → "))
+			b.WriteString(pathStyle.Render(root))
+			b.WriteString("\n")
+		}
 	} else {
 		for _, root := range m.cfg.Roots {
 			b.WriteString(pathBulletStyle.Render("  → "))
@@ -127,6 +131,12 @@ func (m Model) dashboardHeader() string {
 	title := highlightStyle.Render("git-scope") + versionStyle.Render(" v"+app.Version)
 	if m.bookmarks.open {
 		title += "  " + warningBoldStyle.Render("Bookmarks")
+	}
+	if m.workspace.group != "" {
+		title += "  " + pathBadgeStyle.Render("group: "+m.workspace.group)
+	}
+	if m.pick.active {
+		title += "  " + warningBoldStyle.Render("Pick a repository")
 	}
 	lines := []string{title, "", m.renderStats()}
 	switch {
@@ -183,14 +193,17 @@ func (m Model) renderRepoDetails(repo model.Repo) string {
 	}
 	add(repo.Worktree, "linked worktree")
 	add(s.ChangeID != "" && s.ChangeID != s.Branch, "change %s", s.ChangeID)
-	add(s.Upstream != "", "tracks %s", s.Upstream)
+	add(s.Upstream != "" && !s.UpstreamGone, "tracks %s", s.Upstream)
+	add(s.UpstreamGone, "upstream %s does not exist", s.Upstream)
 	add(repo.VCS == model.Git && s.Upstream == "", "no upstream")
 	add(s.Ahead > 0, "%d to push", s.Ahead)
 	add(s.Behind > 0, "%d to pull", s.Behind)
+	add(len(s.UnpushedBranches) > 0, "also to push: %s", strings.Join(s.UnpushedBranches, ", "))
 	add(s.Operation == "divergent", "divergent change")
 	add(s.Operation != "" && s.Operation != "divergent", "%s in progress", s.Operation)
 	add(s.Conflicts > 0, "%d conflicted", s.Conflicts)
 	add(s.Stashes > 0, "%d stashed", s.Stashes)
+	add(!s.LastFetch.IsZero(), "fetched %s", formatAge(s.LastFetch, time.Now()))
 	return legendStyle.Render(truncateString(strings.Join(parts, " · "), m.contentWidth()))
 }
 
@@ -258,7 +271,7 @@ func (m Model) renderStats() string {
 		default:
 			clean++
 		}
-		if r.Status.Ahead > 0 {
+		if r.Status.HasUnpushed() {
 			unpushed++
 		}
 	}
@@ -312,7 +325,7 @@ func (m Model) renderStats() string {
 func (m Model) renderLegend() string {
 	return errorStyle.Render("!") + legendStyle.Render(" conflict  ") +
 		dirtyDotStyle.Render("●") + legendStyle.Render(" dirty  ") +
-		cleanDotStyle.Render("○") + legendStyle.Render(" clean  ↑ to push  ↓ to pull")
+		cleanDotStyle.Render("○") + legendStyle.Render(" clean  ↑ to push  ↓ to pull  ⇡ other branches to push")
 }
 
 // renderHelp renders a Tuimorphic keybindings bar with box-drawing separators
@@ -379,6 +392,13 @@ func (m Model) renderHelp() string {
 			keyBinding("tab", "autocomplete"),
 			keyBinding("esc", "close"),
 		}
+	case StateDetails:
+		items = []string{
+			keyBinding("↑↓", "scroll"),
+			keyBinding("enter", "open"),
+			keyBinding("a", "actions"),
+			keyBinding("esc", "back"),
+		}
 	case StateOpenRepo:
 		items = []string{
 			keyBinding("type", "search/cmd"),
@@ -395,6 +415,7 @@ func (m Model) renderHelp() string {
 			keyBinding("b", "bookmark"),
 			keyBinding("B", "bookmarks"),
 			keyBinding("enter", "open"),
+			keyBinding("d", "details"),
 			keyBinding("a", "actions"),
 			keyBinding("l", "logs"),
 			keyBinding("/", "search"),
@@ -407,361 +428,9 @@ func (m Model) renderHelp() string {
 	return keyBindingsBarStyle.Width(m.contentWidth()).Render(strings.Join(items, sep))
 }
 
-func (m Model) renderGitActionModal() string {
-	content := []string{
-		highlightStyle.Render("⚙ Actions"),
-		"",
-		"Targets: " + m.gitActionTargetLine(),
-		"",
-		"Action:",
-		strings.Join(m.gitActionActionLines(), "\n"),
-	}
-	content = m.appendGitActionBranchSection(content)
-	if preview := m.gitActionPreview(); len(preview) > 0 && !m.action.run.active {
-		content = append(content, "", hintStyle.Render("Runs: "+strings.Join(preview, "\n      ")))
-	}
-
-	finished := m.gitActionFinished()
-	content = m.appendGitActionProgressSection(content, finished)
-
-	if m.action.err != "" {
-		content = append(content, "", errorStyle.Render("❌ "+m.action.err))
-	}
-	content = append(content, "", mutedStyle.Render(m.gitActionFooterHint(finished)))
-	return m.renderModal(80, content)
-}
-
-func (m Model) gitActionTargetLine() string {
-	targets, source := m.targetReposForAction()
-	targetLine := fmt.Sprintf("%d repo(s)", len(targets))
-	switch source {
-	case "selected":
-		targetLine += " from selected set"
-	case "highlighted":
-		targetLine += " from highlighted row"
-	default:
-		targetLine += " from filtered list"
-	}
-	return targetLine
-}
-
-func (m Model) gitActionActionLines() []string {
-	actions := gitActionMenu
-	lines := make([]string, 0, len(actions))
-	idleStyle := lipgloss.NewStyle()
-	selectedStyle := highlightStyle
-	if m.action.run.active {
-		idleStyle = mutedStyle
-		selectedStyle = highlightDimStyle
-	}
-	for i, item := range actions {
-		line := fmt.Sprintf("[%d] %s", i+1, item.label)
-		prefix := "  "
-		if i == m.action.cursor {
-			prefix = "➤ "
-			line = selectedStyle.Render(line)
-		} else {
-			line = idleStyle.Render(line)
-		}
-		lines = append(lines, prefix+line)
-	}
-	return lines
-}
-
-func (m Model) appendGitActionBranchSection(content []string) []string {
-	if !m.action.kind.NeedsBranch() {
-		return content
-	}
-	content = append(content, "", "Branch: "+m.action.input.View())
-	switch {
-	case m.action.loadingBranches:
-		content = append(content, hintStyle.Render("Loading common branches..."))
-	case len(m.action.matches) > 0:
-		suggestions := m.action.matches
-		if len(suggestions) > 5 {
-			suggestions = suggestions[:5]
-		}
-		content = append(content, hintStyle.Render("Suggestions: "+strings.Join(suggestions, ", ")))
-	case len(m.action.branches) > 0:
-		content = append(content, hintStyle.Render("No match for current input"))
-	}
-	return content
-}
-
-func (m Model) gitActionFinished() bool {
-	return !m.action.run.active && m.action.run.total > 0 && m.action.run.done >= m.action.run.total
-}
-
-func (m Model) appendGitActionProgressSection(content []string, finished bool) []string {
-	if !m.action.run.active && !finished {
-		return content
-	}
-	current := m.action.run.done
-	if current > m.action.run.total {
-		current = m.action.run.total
-	}
-	label := "Running"
-	if !m.action.run.active {
-		label = "Last run"
-	}
-	summaryStyle := m.gitActionSummaryStyle(finished)
-	statusLine := fmt.Sprintf("Progress: %d/%d   Success: %d   Failed: %d", current, m.action.run.total, m.action.run.succeeded, m.action.run.failed)
-	content = append(content, "",
-		fmt.Sprintf("%s: %s", label, m.action.run.repo),
-		summaryStyle.Render(statusLine),
-	)
-	if m.action.run.active {
-		content = append(content, fmt.Sprintf("%s Running action...", m.spinner.View()))
-	}
-	return content
-}
-
-func (m Model) gitActionSummaryStyle(finished bool) lipgloss.Style {
-	if !finished {
-		return mutedStyle
-	}
-	if m.action.run.failed > 0 {
-		return errorBoldStyle
-	}
-	return successBoldStyle
-}
-
-func (m Model) gitActionFooterHint(finished bool) string {
-	if finished {
-		return "Completed. Enter run again, ↑/↓ choose action, Esc return, Ctrl+L view logs"
-	}
-	return "↑/↓ action, Tab autocomplete branch, Enter run, Esc cancel"
-}
-
-func (m Model) renderOpenRepoModal() string {
-	options := m.filteredOpenRepoOptions()
-	visibleRows := m.openRepoVisibleRows()
-	start, end := m.open.list.window(len(options), visibleRows)
-
-	listLines := make([]string, 0, end-start)
-	for i := start; i < end; i++ {
-		line := options[i].label
-		if options[i].helper != "" {
-			line += mutedStyle.Render("  - " + options[i].helper)
-		}
-		prefix := "  "
-		if i == m.open.list.index {
-			prefix = "➤ "
-			line = highlightStyle.Render(line)
-		}
-		listLines = append(listLines, prefix+line)
-	}
-	if len(listLines) == 0 {
-		listLines = append(listLines, mutedStyle.Render("No matching options"))
-	}
-
-	content := []string{
-		highlightStyle.Render("Open Project"),
-		"",
-		"Repository: " + m.open.repo.Name + hintStyle.Render(" ("+string(m.open.repo.VCS)+")"),
-		"Path: " + truncatePathFromStart(m.open.repo.Path, m.modalTextWidth(72)-6),
-		"",
-		"Open: " + m.open.input.View(),
-		"",
-		strings.Join(listLines, "\n"),
-		"",
-		mutedStyle.Render("Use ':<command>' (example: ':fish'). Aliases are suggested with short helpers."),
-		mutedStyle.Render(fmt.Sprintf("Item %d/%d • Enter confirm • Esc cancel", m.open.list.index+1, max(1, len(options)))),
-	}
-	return m.renderModal(72, content)
-}
-
-func (m Model) renderShortcutsModal() string {
-	items := m.shortcutsEntries()
-	start, end := m.shortcutsList.window(len(items), m.shortcutsVisibleRows())
-
-	listLines := make([]string, 0, end-start)
-	for i := start; i < end; i++ {
-		line := items[i]
-		prefix := "  "
-		if i == m.shortcutsList.index {
-			prefix = "➤ "
-			line = highlightStyle.Render(line)
-		}
-		listLines = append(listLines, prefix+line)
-	}
-
-	lines := []string{
-		highlightStyle.Render("Keyboard Shortcuts"),
-		"",
-		strings.Join(listLines, "\n"),
-		"",
-		mutedStyle.Render(fmt.Sprintf("Item %d/%d • ↑/↓ scroll • Esc/? close", m.shortcutsList.index+1, len(items))),
-	}
-
-	return m.renderModal(78, lines)
-}
-
-func (m Model) renderCommandPaletteModal() string {
-	modalWidth := max(78, m.width-appPaddingX)
-	items := m.filteredCommandItems()
-	start, end := m.palette.list.window(len(items), m.commandPaletteVisibleRows())
-	lines := []string{
-		highlightStyle.Render("Command Palette"),
-		"",
-		"Command: " + m.palette.input.View(),
-		"",
-	}
-
-	if len(items) == 0 {
-		lines = append(lines, mutedStyle.Render("No matching commands"))
-	} else {
-		for i := start; i < end; i++ {
-			line := items[i].label
-			prefix := "  "
-			if i == m.palette.list.index {
-				prefix = "➤ "
-				line = highlightStyle.Render(line)
-			}
-			lines = append(lines, prefix+line)
-		}
-		lines = append(lines, "", mutedStyle.Render(fmt.Sprintf("Item %d/%d • ↑/↓ scroll • PgUp/PgDn page", m.palette.list.index+1, len(items))))
-	}
-
-	lines = append(lines, "", mutedStyle.Render("Type to search, Enter run, Esc cancel"))
-	return m.renderModal(modalWidth, lines)
-}
-
-func (m Model) renderActionLogsModal() string {
-	modalWidth := max(92, m.width-appPaddingX)
-	logLineWidth := m.modalTextWidth(modalWidth)
-
-	visible := m.actionLogsVisibleRows()
-	filteredLines := m.filteredActionLogLines()
-	start := m.logs.offset
-	if start < 0 {
-		start = 0
-	}
-	maxOffset := 0
-	if len(filteredLines) > visible {
-		maxOffset = len(filteredLines) - visible
-	}
-	if start > maxOffset {
-		start = maxOffset
-	}
-	end := start + visible
-	if end > len(filteredLines) {
-		end = len(filteredLines)
-	}
-	if start > end {
-		start = 0
-	}
-
-	lines := []string{
-		highlightStyle.Render(m.actionLogsTitle()),
-		"",
-		truncateString(m.actionLogsSummary(), logLineWidth),
-		"Filter: " + m.logs.input.View(),
-		"",
-	}
-	if len(filteredLines) == 0 {
-		if m.logs.live && m.action.run.active {
-			lines = append(lines, mutedStyle.Render("(waiting for live logs...)"))
-		} else {
-			lines = append(lines, mutedStyle.Render("(no logs)"))
-		}
-	} else {
-		for _, raw := range filteredLines[start:end] {
-			lines = append(lines, m.renderLogLine(raw, logLineWidth))
-		}
-		lines = append(lines, "", hintStyle.Render(fmt.Sprintf("Log lines %d-%d/%d", start+1, end, len(filteredLines))))
-	}
-	autohint := ""
-	if cands := m.actionLogsAutocompleteCandidates(); len(cands) > 0 {
-		autohint = " | Tab autocomplete author"
-	}
-	followHint := ""
-	if m.logs.live {
-		if m.logs.follow {
-			followHint = " | live autoscroll: on"
-		} else {
-			followHint = " | live autoscroll: off"
-		}
-	}
-	lines = append(lines, "", mutedStyle.Render("↑/↓ scroll, PgUp/PgDn page, type filter"+autohint+followHint+", Esc close"))
-	return m.renderModal(modalWidth, lines)
-}
-
-func (m Model) actionLogsTitle() string {
-	if m.logs.live && m.action.run.active {
-		return m.spinner.View() + " Action Logs (Live)"
-	}
-	return "Last Action Logs"
-}
-
-func (m Model) actionLogsSummary() string {
-	if m.logs.live && m.action.run.active {
-		return m.statusMsg
-	}
-	return m.logs.summary
-}
-
-func (m Model) renderLogLine(line string, maxWidth int) string {
-	trimmed := truncateString(line, maxWidth)
-	switch {
-	case strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "] RUNNING"):
-		return warningBoldStyle.Render(trimmed)
-	case strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "] OK"):
-		return successBoldStyle.Render(trimmed)
-	case strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "] ERROR"):
-		return errorBoldStyle.Render(trimmed)
-	case strings.HasPrefix(trimmed, "[") && strings.Contains(trimmed, "] "):
-		return logRepoStyle.Render(trimmed)
-	case strings.HasPrefix(trimmed, "  branch:"):
-		return logBranchStyle.Render(trimmed)
-	case strings.HasPrefix(trimmed, "  dirty:"):
-		return warningStyle.Render(trimmed)
-	case strings.HasPrefix(trimmed, "  warning:"):
-		return errorStyle.Render(trimmed)
-	case strings.HasPrefix(trimmed, "  commits:"):
-		return successBoldStyle.Render(trimmed)
-	case strings.HasPrefix(trimmed, "  +"), strings.HasPrefix(trimmed, "+"):
-		return successStyle.Render(trimmed)
-	case strings.HasPrefix(trimmed, "  -"), strings.HasPrefix(trimmed, "-"):
-		return errorStyle.Render(trimmed)
-	}
-	return textStyle.Render(trimmed)
-}
-
 // keyBinding creates a styled key-action pair for the keybindings bar
 func keyBinding(key, action string) string {
 	return keyBindingKeyStyle.Render(key) + " " + action
-}
-
-// renderWorkspaceModal renders the workspace switch modal
-func (m Model) renderWorkspaceModal() string {
-	// Modal title
-	title := highlightStyle.Render("📁 Switch Workspace")
-
-	// Path input
-	label := labelStyle.Render("Path: ")
-
-	// Error message if any
-	errorLine := ""
-	if m.workspace.err != "" {
-		errorLine = "\n" + errorStyle.Render("❌ "+m.workspace.err)
-	}
-
-	// Autocomplete hint (what Tab will apply)
-	autocompleteLine := ""
-	currentPath := m.workspace.input.Value()
-	if currentPath != "" {
-		completedPath := workspace.CompleteDirectoryPath(currentPath)
-		if completedPath != currentPath {
-			autocompleteLine = "\n" + mutedStyle.Render("↳ autocomplete: "+completedPath)
-		}
-	}
-
-	// Footer hints
-	footer := mutedStyle.Render("\n\nTab = complete   Enter = scan   Esc = cancel")
-
-	modalContent := title + "\n\n" + label + m.workspace.input.View() + autocompleteLine + errorLine + footer
-	return m.renderModal(52, strings.Split(modalContent, "\n"))
 }
 
 // renderStarNudge renders the subtle star nudge message in the footer

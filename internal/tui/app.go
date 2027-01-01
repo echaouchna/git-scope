@@ -1,9 +1,14 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -16,11 +21,63 @@ import (
 	"github.com/echaouchna/git-scope/internal/vcs"
 )
 
+// Options says how the dashboard starts.
+type Options struct {
+	Group  string // instead of the configured roots
+	Search string
+}
+
 // Run starts the dashboard.
-func Run(cfg *config.Config) error {
-	_, err := tea.NewProgram(NewModel(cfg)).Run()
+func Run(cfg *config.Config, opts Options) error {
+	_, err := runProgram(newModel(cfg, opts))
 	return err
 }
+
+// ErrNothingPicked means that Pick was cancelled.
+var ErrNothingPicked = errors.New("no repository was chosen")
+
+// Pick lets the user choose a repository and returns its path. The dashboard is
+// drawn on stderr, because the caller prints the path on stdout.
+func Pick(cfg *config.Config, opts Options) (string, error) {
+	m := newModel(cfg, opts)
+	m.pick.active = true
+	final, err := runProgram(m, tea.WithOutput(os.Stderr))
+	if err == nil && final.pick.path == "" {
+		err = ErrNothingPicked
+	}
+	return final.pick.path, err
+}
+
+// runProgram returns when the dashboard was closed and nothing it started is
+// running any more, whether by a key or by a signal.
+func runProgram(m Model, opts ...tea.ProgramOption) (Model, error) {
+	// Bubble Tea handles the other signals. Without this, closing the terminal
+	// would leave the commands of an action running.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGHUP)
+	defer stop()
+	final, err := tea.NewProgram(m, append(opts, tea.WithContext(ctx))...).Run()
+	last, ok := final.(Model)
+	if !ok {
+		return m, err
+	}
+	last.shutdown()
+	return last, err
+}
+
+// shutdown ends everything that runs in the background.
+func (m Model) shutdown() {
+	m.stopWatching()
+	if runner := m.action.run.runner; runner != nil {
+		fmt.Fprintf(os.Stderr, "Stopping %s...\n", m.action.kind)
+		runner.stop(shutdownTimeout)
+	}
+	if m.action.stopping != nil {
+		m.action.stopping.stop(shutdownTimeout)
+	}
+}
+
+// shutdownTimeout leaves time to stop commands gracefully, and then by force.
+const shutdownTimeout = 5 * time.Second
 
 // scanCompleteMsg carries the result of the scan with the same seq.
 type scanCompleteMsg struct {
@@ -44,6 +101,13 @@ type standupAuthorsLoadedMsg struct {
 func (m *Model) startScan(useCache bool) tea.Cmd {
 	m.scan.seq++
 	seq, opts := m.scan.seq, m.scanOptions()
+	warning := ""
+	if m.workspace.group != "" {
+		m.workspace.roots = opts.Roots
+		if _, err := m.cfg.GroupRoots(m.workspace.group); err != nil {
+			warning = "the list may be incomplete: " + err.Error()
+		}
+	}
 	// A workspace opened with "w" is temporary, so it doesn't replace the cache.
 	var store *cache.Store
 	if dir, err := paths.CacheDir(); err == nil && m.workspace.active == "" {
@@ -58,9 +122,12 @@ func (m *Model) startScan(useCache bool) tea.Cmd {
 				return scanCompleteMsg{seq: seq, repos: repos, fromCache: true}
 			}
 		}
-		msg := scanCompleteMsg{seq: seq, repos: scan.Repos(opts)}
+		msg := scanCompleteMsg{seq: seq, repos: scan.Repos(opts), warning: warning}
+		if bad := scan.UnreadableRoots(opts.Roots); len(bad) > 0 && warning == "" {
+			msg.warning = "the list is incomplete, can't read " + strings.Join(bad, ", ")
+		}
 		if store != nil {
-			if err := store.Save(msg.repos, opts); err != nil {
+			if err := store.Save(msg.repos, opts); err != nil && msg.warning == "" {
 				msg.warning = "cache save failed: " + err.Error()
 			}
 		}
@@ -68,10 +135,15 @@ func (m *Model) startScan(useCache bool) tea.Cmd {
 	}
 }
 
+// scanOptions expands the patterns of a group each time, so that directories
+// created in the meantime are included.
 func (m Model) scanOptions() scan.Options {
 	opts := m.cfg.ScanOptions()
 	if m.workspace.active != "" {
-		opts.Roots = []string{m.workspace.active}
+		opts.Roots = m.workspace.roots
+		if roots, err := m.cfg.GroupRoots(m.workspace.group); m.workspace.group != "" && err == nil {
+			opts.Roots = roots
+		}
 	}
 	return opts
 }

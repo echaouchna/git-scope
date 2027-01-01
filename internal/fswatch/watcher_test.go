@@ -215,3 +215,39 @@ func TestOnlyReposOverTheBudgetNeedPolling(t *testing.T) {
 		t.Fatalf("unwatched = %v", got)
 	}
 }
+
+func TestLockFilesInTheWorkingTreeAreReported(t *testing.T) {
+	t.Parallel()
+	a := testrepo.Dir(t)
+	testrepo.Git(t, a)
+	rw := start(t, []model.Repo{{Path: a, VCS: model.Git}}, Options{})
+	for range 2 { // create, then edit
+		testrepo.Write(t, filepath.Join(a, "Cargo.lock"), time.Now().String())
+		expect(t, rw, "Cargo.lock", a)
+	}
+	testrepo.Write(t, filepath.Join(a, ".git", "refs", "heads", "x.lock"), "")
+	if r, ok := next(rw, quiet); ok {
+		t.Fatalf("git's lock file was reported: %+v", r)
+	}
+}
+
+func BenchmarkNewRepoWatcher(b *testing.B) {
+	root := b.TempDir()
+	var repos []model.Repo
+	for i := range 50 {
+		repo := filepath.Join(root, strconv.Itoa(i))
+		for _, dir := range []string{".git/refs/heads", "src/a", "src/b", "docs"} {
+			if err := os.MkdirAll(filepath.Join(repo, dir), 0o755); err != nil {
+				b.Fatal(err)
+			}
+		}
+		repos = append(repos, model.Repo{Path: repo, VCS: model.Git})
+	}
+	for b.Loop() {
+		rw, err := NewRepoWatcher(repos, Options{Roots: []string{root}})
+		if err != nil {
+			b.Fatal(err)
+		}
+		_ = rw.Close()
+	}
+}

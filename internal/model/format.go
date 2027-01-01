@@ -22,7 +22,8 @@ func (s RepoStatus) StateLabel() string {
 	}
 }
 
-// SyncLabel shows commits to push and pull, for example "↑2 ↓1".
+// SyncLabel shows commits to push and pull, and the number of other branches
+// with commits to push, for example "↑2 ↓1 ⇡3".
 func (s RepoStatus) SyncLabel() string {
 	var parts []string
 	if s.Ahead > 0 {
@@ -30,6 +31,9 @@ func (s RepoStatus) SyncLabel() string {
 	}
 	if s.Behind > 0 {
 		parts = append(parts, fmt.Sprintf("↓%d", s.Behind))
+	}
+	if n := len(s.UnpushedBranches); n > 0 {
+		parts = append(parts, fmt.Sprintf("⇡%d", n))
 	}
 	return strings.Join(parts, " ")
 }

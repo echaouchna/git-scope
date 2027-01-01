@@ -197,7 +197,7 @@ func (m Model) handleWatchMsgs(msg tea.Msg) (Model, tea.Cmd, bool) {
 		if msg.gen != m.watch.gen {
 			return m, nil, true
 		}
-		return m, m.applyRefresh(msg), true
+		return m, tea.Batch(m.applyRefresh(msg), m.reloadDetails(msg.repos)), true
 	case tea.BlurMsg:
 		m.watch.blurred = true
 		return m, nil, true
@@ -205,9 +205,10 @@ func (m Model) handleWatchMsgs(msg tea.Msg) (Model, tea.Cmd, bool) {
 		m.watch.blurred = false
 		// Polling paused while the terminal was in the background.
 		if paths := m.unwatchedPaths(); m.watch.polling && len(paths) > 0 {
-			return m, m.refresh(paths...), true
+			return m, tea.Batch(m.refresh(paths...), m.discoverLater(0)), true
 		}
-		return m, nil, true
+		// The user may have cloned something in the meantime.
+		return m, m.discoverLater(0), true
 	default:
 		return m, nil, false
 	}
